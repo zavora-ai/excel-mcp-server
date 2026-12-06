@@ -6,19 +6,14 @@
 //! - Invalid cell reference error identifies the bad reference
 //! - Capacity exceeded error message
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use excel_mcp_server::store::*;
 use excel_mcp_server::tools;
 use excel_mcp_server::types::inputs::*;
 
 fn insert_rxw(store: &mut WorkbookStore) -> String {
-    let entry = WorkbookEntry {
-        id: String::new(),
-        data: zavora_xlsx::Workbook::new(),
-        read_only: false,
-        last_access: Instant::now(),
-    };
+    let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
     store.insert(entry).expect("insert rxw workbook")
 }
 

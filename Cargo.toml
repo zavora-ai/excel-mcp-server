@@ -1,7 +1,8 @@
 [package]
 name = "excel-mcp-server"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
+rust-version = "1.89"
 authors = ["James Karanja Maina"]
 license = "Apache-2.0"
 description = "An MCP server that exposes Excel manipulation tools over stdio and streamable HTTP transports"
@@ -11,21 +12,29 @@ keywords = ["mcp", "excel", "spreadsheet", "xlsx"]
 categories = ["command-line-utilities"]
 
 [dependencies]
-rmcp = { version = "3.1.2", features = ["server", "transport-io", "transport-streamable-http-server", "macros"] }
-zavora-xlsx = { version = "0.1.2", path = "../../zavora-xlsx" }
+# Default features off: they add chrono (RUSTSEC-2026-0543, unmaintained), which this server never uses.
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "base64", "transport-io", "transport-streamable-http-server"] }
+zavora-xlsx = "0.2.0"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 axum = "0.8"
-tower-http = { version = "0.6", features = ["cors", "fs"] }
+tower-http = { version = "0.7", features = ["cors", "fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "1"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = "0.3"
-base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 proptest = "1"
-rmcp = { version = "3.1.2", features = ["client", "transport-child-process"] }
+tempfile = "3"
+rmcp = { version = "3.12.1", default-features = false, features = ["client", "transport-child-process"] }
+
+# DEVELOPMENT ONLY — remove before `cargo publish`.
+#
+# zavora-xlsx 0.2.0 (zip 9, hostile-input hardening) is not on crates.io yet. Publish it first,
+# then delete this section and run `cargo update -p zavora-xlsx`.
+[patch.crates-io]
+zavora-xlsx = { path = "../zavora-xlsx" }

@@ -2537,41 +2537,33 @@ pub fn save_workbook_advanced(
     store: &mut WorkbookStore,
     input: SaveWorkbookAdvancedInput,
 ) -> Result<String, anyhow::Error> {
-    let entry = match store.get_mut(&input.workbook_id) {
-        Some(e) => e,
-        None => return Ok(workbook_not_found(store, &input.workbook_id)),
-    };
-    if entry.read_only {
-        return Ok(error(
-            ErrorCategory::EngineUnsupported,
-            "Read-only workbooks cannot be saved",
-            "Reopen in edit mode.",
-        ));
-    }
-    let _ = entry.data.recalculate();
-    let path = std::path::Path::new(&input.file_path);
-    match input.format.as_str() {
-        "template" => entry
-            .data
-            .save_as_template(path)
-            .map_err(|e| anyhow::anyhow!("{e}"))?,
+    let extensions: &[&str] = match input.format.as_str() {
+        "xlsx" | "parallel" => &["xlsx", "xlsm"],
+        "xlsm" => &["xlsm"],
+        "template" => &["xltx", "xltm"],
+        "template_macro" => &["xltm"],
         "encrypted" => {
-            let pw = input.password.as_deref().unwrap_or("");
-            entry
-                .data
-                .save_encrypted(path, pw)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            return Ok(error(
+                ErrorCategory::EngineUnsupported,
+                "Encrypted save is not supported yet",
+                "Save without encryption, or protect sheets with the protect tool.",
+            ));
         }
-        "parallel" => entry
-            .data
-            .save_parallel(path)
-            .map_err(|e| anyhow::anyhow!("{e}"))?,
-        _ => entry.data.save(path).map_err(|e| anyhow::anyhow!("{e}"))?,
-    }
-    Ok(success_no_data(&format!(
-        "Workbook saved as {} to {}",
-        input.format, input.file_path
-    )))
+        other => {
+            return Ok(error(
+                ErrorCategory::InvalidInput,
+                &format!("Unknown save format '{other}'"),
+                "Use one of: xlsx, xlsm, template, template_macro, parallel.",
+            ));
+        }
+    };
+    super::workbook::save_to(
+        store,
+        &input.workbook_id,
+        &input.file_path,
+        input.overwrite,
+        extensions,
+    )
 }
 
 pub fn open_workbook_encrypted(
@@ -2579,7 +2571,6 @@ pub fn open_workbook_encrypted(
     input: OpenWorkbookEncryptedInput,
 ) -> Result<String, anyhow::Error> {
     use crate::store::WorkbookEntry;
-    use std::time::Instant;
 
     if store.is_full() {
         return Ok(error(
@@ -2588,23 +2579,25 @@ pub fn open_workbook_encrypted(
             "Save and close an existing workbook first.",
         ));
     }
-    let path = std::path::Path::new(&input.file_path);
-    if !path.exists() {
-        return Ok(error(
-            ErrorCategory::NotFound,
-            &format!("File not found: {}", input.file_path),
-            "Check the file path.",
-        ));
-    }
-    let wb = zavora_xlsx::Workbook::open_with_password(path, &input.password)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let sheets = crate::engines::zavora::sheet_summaries(&wb);
-    let entry = WorkbookEntry {
-        id: String::new(),
-        data: wb,
-        read_only: false,
-        last_access: Instant::now(),
+    let path = match store
+        .files()
+        .and_then(|files| files.resolve_existing_file(&input.file_path))
+    {
+        Ok(path) => path,
+        Err(e) => return Ok(super::workbook::file_error(store, &e)),
     };
+    let wb = match zavora_xlsx::Workbook::open_with_password(&path, &input.password) {
+        Ok(wb) => wb,
+        Err(e) => {
+            return Ok(error(
+                ErrorCategory::IoError,
+                &format!("Failed to open file: {e}"),
+                "Check the file and password, and try again.",
+            ));
+        }
+    };
+    let sheets = crate::engines::zavora::sheet_summaries(&wb);
+    let entry = WorkbookEntry::new(wb).with_source_path(path);
     let id = store.insert(entry).map_err(|e| anyhow::anyhow!("{}", e))?;
     Ok(success(
         "Encrypted workbook opened",

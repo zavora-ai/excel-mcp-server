@@ -233,14 +233,38 @@ pub fn clone_column_formulas(
         target_cols.push(c);
     }
 
+    // Convert 1-based row numbers to 0-based
+    let start_row = input.start_row.saturating_sub(1);
+    let end_row = input.end_row.saturating_sub(1);
+    let rows = u64::from(end_row.saturating_sub(start_row)) + 1;
+    let cells = rows * (target_cols.len() as u64 + 1);
+    if end_row > super::common::LAST_ROW || start_row > end_row {
+        return Ok(error(
+            ErrorCategory::InvalidInput,
+            &format!(
+                "Row range {}..{} is not within rows 1..1048576",
+                input.start_row, input.end_row
+            ),
+            "Pass 1-based start_row <= end_row, at most 1048576.",
+        ));
+    }
+    if cells > super::common::MAX_CELLS_PER_CALL {
+        return Ok(error(
+            ErrorCategory::InvalidInput,
+            &format!(
+                "Cloning {rows} rows into {} columns touches {cells} cells, above the {} cell \
+                 limit per call",
+                target_cols.len(),
+                super::common::MAX_CELLS_PER_CALL
+            ),
+            "Split the row range across several calls.",
+        ));
+    }
+
     let ws = entry
         .data
         .worksheet(idx)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-
-    // Convert 1-based row numbers to 0-based
-    let start_row = input.start_row.saturating_sub(1);
-    let end_row = input.end_row.saturating_sub(1);
 
     // First, collect formulas from the source column
     let mut source_formulas: Vec<(u32, String)> = Vec::new();
@@ -294,17 +318,11 @@ fn sheet_not_found(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::store::{WorkbookEntry, WorkbookStore};
-    use std::time::Instant;
 
     /// Helper: create a store with a workbook and sheet, return (store, workbook_id).
     fn setup() -> (WorkbookStore, String) {
         let mut store = WorkbookStore::new();
-        let entry = WorkbookEntry {
-            id: String::new(),
-            data: zavora_xlsx::Workbook::new(),
-            read_only: false,
-            last_access: Instant::now(),
-        };
+        let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
         let id = store.insert(entry).unwrap();
         (store, id)
     }
@@ -659,12 +677,7 @@ mod tests {
             }
 
             let mut store = WorkbookStore::new();
-            let entry = WorkbookEntry {
-                id: String::new(),
-                data: zavora_xlsx::Workbook::new(),
-                read_only: false,
-                last_access: Instant::now(),
-            };
+            let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
             let id = store.insert(entry).unwrap();
 
             let input = WriteGridInput {

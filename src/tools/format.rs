@@ -1064,12 +1064,18 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = format!("/tmp/test_fmt_{}.xlsx", n);
+        let dir = std::env::temp_dir();
+        store.set_file_access(crate::files::FileAccess::new([&dir]).unwrap());
+        let tmp = dir
+            .join(format!("test_fmt_{}_{n}.xlsx", std::process::id()))
+            .display()
+            .to_string();
         crate::tools::workbook::save_workbook(
             store,
             crate::types::inputs::SaveWorkbookInput {
                 workbook_id: wid.to_string(),
                 file_path: tmp.clone(),
+                overwrite: true,
             },
         )
         .unwrap();

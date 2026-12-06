@@ -1,7 +1,31 @@
 //! Shared helpers for tool modules.
 
+use crate::error::ExcelMcpError;
 use crate::store::WorkbookStore;
 use crate::types::responses::{ErrorCategory, error};
+
+/// Most cells one call may write or scan, so a single request cannot pin the server for
+/// minutes or grow a workbook by gigabytes.
+pub const MAX_CELLS_PER_CALL: u64 = 1_000_000;
+
+/// Last row index (0-based) and column index of a sheet.
+pub const LAST_ROW: u32 = 1_048_575;
+pub const LAST_COL: u16 = 16_383;
+
+/// Build an error response from a crate error, with a suggestion for the caller.
+pub fn error_from(err: &ExcelMcpError, suggestion: &str) -> String {
+    let category = match err {
+        ExcelMcpError::NotFound(_) => ErrorCategory::NotFound,
+        ExcelMcpError::InvalidInput(_) => ErrorCategory::InvalidInput,
+        ExcelMcpError::EngineUnsupported(_) => ErrorCategory::EngineUnsupported,
+        ExcelMcpError::CapacityExceeded(_) => ErrorCategory::CapacityExceeded,
+        ExcelMcpError::IoError(_) => ErrorCategory::IoError,
+        ExcelMcpError::ParseError(_) => ErrorCategory::ParseError,
+        ExcelMcpError::Evicted(_) => ErrorCategory::Evicted,
+        ExcelMcpError::PermissionDenied(_) => ErrorCategory::PermissionDenied,
+    };
+    error(category, &err.to_string(), suggestion)
+}
 
 /// Build a not-found error response that includes the list of open workbook IDs.
 pub fn workbook_not_found(store: &WorkbookStore, id: &str) -> String {
@@ -65,6 +89,10 @@ fn col_letters_to_index(s: &str) -> Option<u16> {
         }
         let val = ch.to_ascii_uppercase() as u32 - b'A' as u32;
         index = index * 26 + val + 1;
+        // Past XFD already; a longer run of letters would overflow the accumulator.
+        if index > 16384 {
+            return None;
+        }
     }
     let index = index.checked_sub(1)?;
     if index > 16383 {
@@ -222,6 +250,13 @@ pub fn adjust_formula_col_refs(formula: &str, col_offset: i16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_column_letters_are_rejected_without_overflow() {
+        assert_eq!(col_letters_to_index("XFD"), Some(16383));
+        assert_eq!(col_letters_to_index("XFE"), None);
+        assert_eq!(col_letters_to_index("AAAAAAAAAAAAAAAAAAAA"), None);
+    }
 
     // ── resolve_semantic_format ──
 

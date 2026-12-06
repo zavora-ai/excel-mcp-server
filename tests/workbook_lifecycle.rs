@@ -8,9 +8,15 @@
 
 use std::time::Duration;
 
+use excel_mcp_server::files::FileAccess;
 use excel_mcp_server::store::WorkbookStore;
 use excel_mcp_server::tools;
 use excel_mcp_server::types::inputs::*;
+
+/// A store whose file access covers the temporary directory the tests use.
+fn temp_store() -> WorkbookStore {
+    WorkbookStore::new().with_file_access(FileAccess::new([std::env::temp_dir()]).unwrap())
+}
 
 /// Parse a JSON response and return it as serde_json::Value.
 fn parse(json: &str) -> serde_json::Value {
@@ -52,7 +58,7 @@ fn create_test_xlsx() -> String {
 
 #[test]
 fn test_create_write_save_close() {
-    let mut store = WorkbookStore::new();
+    let mut store = temp_store();
 
     // 1. Create workbook
     let result = tools::workbook::create_workbook(&mut store).unwrap();
@@ -97,6 +103,7 @@ fn test_create_write_save_close() {
         SaveWorkbookInput {
             workbook_id: workbook_id.clone(),
             file_path: save_path_str.clone(),
+            overwrite: false,
         },
     )
     .unwrap();
@@ -128,18 +135,14 @@ fn test_create_write_save_close() {
 #[test]
 fn test_open_edit_read_write_save() {
     use excel_mcp_server::store::*;
-    use std::time::Instant;
 
     let source_path = create_test_xlsx();
-    let mut store = WorkbookStore::new();
+    let mut store = temp_store();
 
     // 1. Open in edit mode (non-lazy to allow immediate reads)
-    let entry = WorkbookEntry {
-        id: String::new(),
-        data: zavora_xlsx::Workbook::open(std::path::Path::new(&source_path)).unwrap(),
-        read_only: false,
-        last_access: Instant::now(),
-    };
+    let entry = WorkbookEntry::new(
+        zavora_xlsx::Workbook::open(std::path::Path::new(&source_path)).unwrap(),
+    );
     let workbook_id = store.insert(entry).unwrap();
 
     // 2. Read a cell
@@ -181,6 +184,7 @@ fn test_open_edit_read_write_save() {
         SaveWorkbookInput {
             workbook_id: workbook_id.clone(),
             file_path: save_path_str.clone(),
+            overwrite: false,
         },
     )
     .unwrap();
@@ -197,7 +201,7 @@ fn test_open_edit_read_write_save() {
 #[test]
 fn test_open_readonly_read_search_csv() {
     let source_path = create_test_xlsx();
-    let mut store = WorkbookStore::new();
+    let mut store = temp_store();
 
     // 1. Open in read-only mode
     let open_result = tools::workbook::open_workbook(

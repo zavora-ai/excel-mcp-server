@@ -42,6 +42,20 @@ The server includes a 58-function formula engine. When you call `save_workbook` 
 - 30-minute inactivity TTL — workbooks are evicted automatically
 - Thread-safe with `Arc<RwLock<WorkbookStore>>`
 - Always call `save_workbook` before the TTL expires to persist changes
+- Over HTTP, the store is shared by every request, so a handle works across requests
+
+### File Access
+
+Paths are confined to the server's root directories (`--root`, `EXCEL_MCP_ROOTS`, or the
+working directory). Relative paths resolve against the first root. A path whose canonical form
+is outside every root — through `..`, an absolute path, or a symbolic link — is refused with
+category `permission_denied`. Files larger than `EXCEL_MCP_MAX_FILE_BYTES` (default 100 MiB) are
+refused with `invalid_input`.
+
+### Results
+
+Every tool returns `{status, message, data}` as structured content (and as text). Failed calls
+set `isError: true` and put `{category, description, suggestion}` in `data`.
 
 ## Workbook Lifecycle
 
@@ -57,11 +71,11 @@ Returns `workbook_id`, engine name, and sheet list.
 
 ### open_workbook
 
-Open an existing xlsx file.
+Open an existing workbook inside the roots.
 
 ```json
 {
-  "file_path": "/path/to/file.xlsx",
+  "file_path": "reports/file.xlsx",
   "read_only": false
 }
 ```
@@ -70,25 +84,33 @@ Set `read_only: true` for fast read-only access (cannot save).
 
 ### open_workbook_encrypted
 
-Open a password-protected xlsx file.
+Open a workbook with a password. Decryption is not implemented yet: unencrypted files open
+normally and encrypted files return an `io_error` result.
 
 ```json
 {
-  "file_path": "/path/to/encrypted.xlsx",
+  "file_path": "reports/encrypted.xlsx",
   "password": "secret"
 }
 ```
 
 ### save_workbook
 
-Save to disk as xlsx. Formulas are recalculated automatically.
+Save inside the roots. Formulas are recalculated automatically. The extension picks the file
+type: `.xlsx`, `.xlsm` (macro-enabled), `.xltx` (template) or `.xltm`. The directory must exist.
 
 ```json
 {
   "workbook_id": "...",
-  "file_path": "/path/to/output.xlsx"
+  "file_path": "reports/output.xlsx",
+  "overwrite": false
 }
 ```
+
+An existing file is replaced only with `overwrite: true`, except the file the workbook was
+opened from or last saved to. A workbook holding a VBA project must be saved as `.xlsm` or
+`.xltm`. The write goes through a temporary file and a rename. The result's `data` carries
+`file_path`, `bytes` and `replaced_existing`.
 
 ### save_workbook_advanced
 
@@ -97,17 +119,25 @@ Save in different formats with recalculation.
 ```json
 {
   "workbook_id": "...",
-  "file_path": "/path/to/output.xltx",
+  "file_path": "reports/output.xltx",
   "format": "template",
-  "password": null
+  "overwrite": false
 }
 ```
 
-Formats: `"xlsx"` (default), `"template"` (.xltx), `"encrypted"` (password-protected), `"parallel"` (fast compression for large files).
+| Format | Extensions |
+|---|---|
+| `xlsx` (default), `parallel` | `.xlsx`, `.xlsm` |
+| `xlsm` | `.xlsm` |
+| `template` | `.xltx`, `.xltm` |
+| `template_macro` | `.xltm` |
+| `encrypted` | Not supported yet; returns an `engine_unsupported` error |
+
+Unknown formats are rejected. File rules are those of `save_workbook`.
 
 ### close_workbook
 
-Free memory for a workbook.
+Free the workbook's slot. Unsaved changes are discarded.
 
 ```json
 { "workbook_id": "..." }
@@ -206,7 +236,9 @@ Search for values across sheets.
 
 ### sheet_to_csv
 
-Export a sheet as a CSV string.
+Export a sheet as a CSV string, up to 1 MiB. A larger sheet is cut at the last full row,
+with `truncated: true` and `total_rows` giving the full row count; page through it with
+`read_sheet`.
 
 ```json
 {
@@ -561,12 +593,15 @@ Validation types: `list`, `list_range`, `whole_number`, `decimal`, `date_range`,
 
 ### add_image
 
+Embed a PNG or JPEG file. `image_path` follows the same root and size rules as
+`open_workbook`.
+
 ```json
 {
   "workbook_id": "...",
   "sheet_name": "Sheet1",
   "cell": "A1",
-  "image_path": "/path/to/logo.png",
+  "image_path": "images/logo.png",
   "width": 200,
   "height": 100
 }

@@ -13,18 +13,14 @@ pub fn create_workbook() -> Workbook {
 }
 
 /// Open an existing xlsx file. `read_only` uses the fast read path.
-pub fn open_workbook(path: &str, read_only: bool) -> Result<Workbook, String> {
+///
+/// The path is expected to have been validated by [`crate::files::FileAccess`].
+pub fn open_workbook(path: &Path, read_only: bool) -> Result<Workbook, String> {
     if read_only {
-        Workbook::open_readonly(Path::new(path)).map_err(|e| e.to_string())
+        Workbook::open_readonly(path).map_err(|e| e.to_string())
     } else {
-        Workbook::open(Path::new(path)).map_err(|e| e.to_string())
+        Workbook::open(path).map_err(|e| e.to_string())
     }
-}
-
-/// Save workbook to disk.
-pub fn save_workbook(wb: &mut Workbook, path: &str) -> Result<(), String> {
-    let _ = wb.recalculate();
-    wb.save(Path::new(path)).map_err(|e| e.to_string())
 }
 
 /// Get sheet summaries for a workbook.
