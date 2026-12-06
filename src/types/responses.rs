@@ -36,6 +36,7 @@ pub enum ErrorCategory {
     IoError,
     ParseError,
     Evicted,
+    PermissionDenied,
 }
 
 /// Build a success response with data, serialised to JSON.

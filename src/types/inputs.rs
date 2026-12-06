@@ -32,10 +32,10 @@ pub struct CreateWorkbookInput {}
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OpenWorkbookInput {
-    /// Absolute or relative path to the Excel file (xlsx, xlsm, xls, ods)
+    /// Path to an .xlsx, .xlsm, .xltx or .xltm file inside the server's root directories.
+    /// Relative paths resolve against the first root.
     pub file_path: String,
-    /// If true, opens in read-only mode using the fast calamine engine.
-    /// If false, opens in edit mode using umya-spreadsheet. Default: false
+    /// If true, opens on the fast read path and the workbook cannot be saved. Default: false
     #[serde(default)]
     pub read_only: bool,
 }
@@ -46,8 +46,13 @@ pub struct OpenWorkbookInput {
 pub struct SaveWorkbookInput {
     /// The workbook handle returned by create_workbook or open_workbook
     pub workbook_id: String,
-    /// Destination file path (must end in .xlsx)
+    /// Destination path inside the server's root directories, ending in .xlsx, .xlsm, .xltx or
+    /// .xltm; the extension chooses the file type. Its directory must exist.
     pub file_path: String,
+    /// Replace an existing file at file_path. Not needed to save back to the file the workbook
+    /// was opened from or last saved to. Default: false
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 /// Input for closing a workbook and freeing memory
@@ -239,7 +244,7 @@ pub struct AddImageInput {
     pub sheet_name: String,
     /// Cell where the image top-left corner is anchored
     pub cell: String,
-    /// Path to a PNG or JPEG image file
+    /// Path to a PNG or JPEG file inside the server's root directories
     pub image_path: String,
     /// Optional width in pixels to scale the image
     #[serde(default)]
@@ -1716,13 +1721,21 @@ pub struct AddFormControlInput {
 #[serde(deny_unknown_fields)]
 pub struct SaveWorkbookAdvancedInput {
     pub workbook_id: String,
+    /// Destination path inside the server's root directories. Its extension must match the
+    /// format: .xlsx/.xlsm for "xlsx" and "parallel", .xlsm for "xlsm", .xltx/.xltm for
+    /// "template", .xltm for "template_macro".
     pub file_path: String,
-    /// Save format: "xlsx" (default), "xlsm", "template", "template_macro", "encrypted", "parallel"
+    /// Save format: "xlsx" (default), "xlsm", "template", "template_macro", "parallel".
+    /// "encrypted" is reserved and currently returns an error.
     #[serde(default = "default_xlsx")]
     pub format: String,
     /// Password for encrypted save
     #[serde(default)]
     pub password: Option<String>,
+    /// Replace an existing file at file_path. Not needed to save back to the file the workbook
+    /// was opened from or last saved to. Default: false
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 fn default_xlsx() -> String {

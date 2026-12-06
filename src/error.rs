@@ -20,6 +20,8 @@ pub enum ExcelMcpError {
     ParseError(String),
     /// The workbook was evicted from the store due to inactivity.
     Evicted(String),
+    /// The path lies outside the directories the server may access.
+    PermissionDenied(String),
 }
 
 impl fmt::Display for ExcelMcpError {
@@ -32,6 +34,7 @@ impl fmt::Display for ExcelMcpError {
             ExcelMcpError::IoError(msg) => write!(f, "IO error: {msg}"),
             ExcelMcpError::ParseError(msg) => write!(f, "Parse error: {msg}"),
             ExcelMcpError::Evicted(msg) => write!(f, "Evicted: {msg}"),
+            ExcelMcpError::PermissionDenied(msg) => write!(f, "Permission denied: {msg}"),
         }
     }
 }

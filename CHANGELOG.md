@@ -5,6 +5,65 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - Unreleased
+
+### Security
+
+- File access is confined to root directories, set with `--root DIR` (repeatable) or
+  `EXCEL_MCP_ROOTS`, defaulting to the working directory. Paths are canonicalized, so `..`,
+  absolute paths and symbolic links cannot reach files outside the roots; relative paths
+  resolve against the first root. This applies to `open_workbook`, `open_workbook_encrypted`,
+  `save_workbook`, `save_workbook_advanced` and `add_image`.
+- Saving no longer replaces an existing file unless `overwrite: true` is passed or the file is
+  the one the workbook was opened from or last saved to. Saves are written to a temporary file
+  and renamed into place.
+- Workbooks and images larger than `EXCEL_MCP_MAX_FILE_BYTES` (default 100 MiB) are refused.
+- Streamable HTTP validates the `Origin` header: a browser origin not listed in
+  `EXCEL_MCP_ALLOWED_ORIGINS` gets `403`. The permissive CORS layer is gone; CORS headers are
+  sent only for allowed origins. `EXCEL_MCP_AUTH_TOKEN` requires a bearer token, and binding to
+  a non-loopback address without one is refused. `EXCEL_MCP_ALLOWED_HOSTS` sets the accepted
+  `Host` values.
+- Depend on zavora-xlsx 0.2, which moves to zip 9 (RUSTSEC-2026-0367, -0368, -0369, -0429,
+  -0545, -0546, -0547, -0548) and bounds decompression of hostile workbooks.
+- A workbook containing a VBA project cannot be saved under a macro-free extension.
+- `fill_series` and `clone_column_formulas` reject ranges that run past the sheet, which
+  previously looped for billions of iterations; `sheet_to_csv` output is capped at 1 MiB.
+- Long column letters in cell references are rejected instead of overflowing.
+
+### Changed
+
+- **Breaking:** tool results carry the `{status, message, data}` envelope as
+  `structuredContent`, described by each tool's `outputSchema`, with a text copy; failures set
+  `isError: true`. Error responses gain the `permission_denied` category.
+- **Breaking:** library API — `WorkbookEntry` has a `source_path` field and a `new` constructor,
+  `ExcelMcpError` has a `PermissionDenied` variant, and `WorkbookStore` holds the file-access
+  policy (`from_file_access`, `with_file_access`, `set_file_access`, `files`).
+- Upgrade rmcp from 3.1.2 to 3.12.1 and target MCP `2026-07-28`, keeping the `initialize`
+  handshake for older clients. rmcp's default features are off, which drops the unmaintained
+  `chrono` (RUSTSEC-2026-0543). Rust 1.89 or newer is required.
+- Upgrade tower-http to 0.7 and drop the unused `base64` dependency.
+- The server identifies itself as `excel-mcp-server` with its own version, title,
+  description and repository URL; it previously reported the SDK's name and version.
+- Instructions describe the workflow, handle lifetime, roots and overwrite rule.
+- `save_workbook` returns `file_path`, `bytes` and `replaced_existing`; the extension picks
+  the file type. `save_workbook_advanced` rejects unknown formats and extensions that do not
+  match the format, and reports `encrypted` as unsupported.
+
+### Added
+
+- Titles and `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` on all
+  93 tools.
+- Resources: `excel://workbooks/{workbook_id}` (JSON summary) and
+  `excel://workbooks/{workbook_id}/sheets/{sheet_index}` (CSV), with resource templates.
+- The tool list carries a one-hour public cache hint for `2026-07-28` clients.
+- `--help`, `--version` and `--root`.
+- A tool that panics returns an error result instead of leaving the request unanswered.
+
+### Fixed
+
+- Over Streamable HTTP, workbook handles now resolve across requests. `2026-07-28` requests
+  are served statelessly, and each request previously got a fresh, empty store.
+
 ## [0.2.2] - 2026-08-25
 
 ### Fixed

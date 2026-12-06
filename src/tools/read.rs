@@ -179,6 +179,9 @@ pub fn search_cells(
     ))
 }
 
+/// Largest CSV `sheet_to_csv` returns.
+pub const MAX_CSV_BYTES: usize = 1024 * 1024;
+
 pub fn sheet_to_csv(
     store: &mut WorkbookStore,
     input: SheetToCsvInput,
@@ -199,14 +202,34 @@ pub fn sheet_to_csv(
     let mut buf = Vec::new();
     ws.to_csv(&mut buf, delim)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let csv = String::from_utf8(buf).unwrap_or_default();
+    let total_rows = (buf.iter().filter(|b| **b == b'\n').count()
+        + usize::from(buf.last().is_some_and(|b| *b != b'\n'))) as u32;
+    // A whole large sheet is more than a model can use and more than a response should carry;
+    // the export stops at the last full row before the limit.
+    let truncated = buf.len() > MAX_CSV_BYTES;
+    if truncated {
+        let cut = buf[..MAX_CSV_BYTES]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |i| i + 1);
+        buf.truncate(cut);
+    }
+    let csv = String::from_utf8_lossy(&buf).into_owned();
     let rows = csv.lines().count() as u32;
+    let message = if truncated {
+        format!(
+            "CSV truncated to the first {rows} of {total_rows} rows ({MAX_CSV_BYTES} byte limit); \
+             use read_sheet with a range to page through the rest"
+        )
+    } else {
+        "CSV exported".to_string()
+    };
     Ok(success(
-        "CSV exported",
+        &message,
         CsvExportData {
             csv,
-            total_rows: rows,
-            truncated: false,
+            total_rows,
+            truncated,
         },
     ))
 }

@@ -8,7 +8,6 @@ use excel_mcp_server::store::{WorkbookEntry, WorkbookStore};
 use excel_mcp_server::tools::format::{copy_format, set_cell_format};
 use excel_mcp_server::tools::workbook::save_workbook;
 use excel_mcp_server::types::inputs::{CopyFormatInput, SaveWorkbookInput, SetCellFormatInput};
-use std::time::Instant;
 
 fn main() {
     println!("=== Copy Format Example ===\n");
@@ -16,12 +15,7 @@ fn main() {
 
     // Step 1: Create store and workbook
     let mut store = WorkbookStore::new();
-    let entry = WorkbookEntry {
-        id: String::new(),
-        data: zavora_xlsx::Workbook::new(),
-        read_only: false,
-        last_access: Instant::now(),
-    };
+    let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
     let id = store.insert(entry).unwrap();
     println!("Created workbook with ID: {}", id);
 
@@ -87,6 +81,7 @@ fn main() {
         SaveWorkbookInput {
             workbook_id: id.clone(),
             file_path: "output/copy_format_example.xlsx".into(),
+            overwrite: true,
         },
     )
     .unwrap();
@@ -120,6 +115,7 @@ fn main() {
         SaveWorkbookInput {
             workbook_id: id.clone(),
             file_path: "output/copy_format_example.xlsx".to_string(),
+            overwrite: true,
         },
     )
     .unwrap();

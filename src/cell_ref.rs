@@ -43,6 +43,10 @@ pub fn col_letter_to_index(s: &str) -> Result<u16, ExcelMcpError> {
         }
         let val = ch.to_ascii_uppercase() as u32 - b'A' as u32;
         index = index * 26 + val + 1;
+        // Stop as soon as the column is past XFD: a longer run of letters would overflow.
+        if index - 1 > MAX_COL as u32 {
+            break;
+        }
     }
     // Convert from 1-based to 0-based
     let index = index - 1;
@@ -190,6 +194,12 @@ mod tests {
             assert_eq!(pos.row, expected_row, "Row mismatch for '{}'", input);
             assert_eq!(pos.col, expected_col, "Col mismatch for '{}'", input);
         }
+    }
+
+    #[test]
+    fn long_column_letters_are_errors_not_overflows() {
+        assert!(col_letter_to_index("AAAAAAAAAAAAAAAAAAAA").is_err());
+        assert!(parse_cell_ref("ZZZZZZZZZZZZZZZZZZZZ1").is_err());
     }
 
     /// **Validates: Requirements 7.5, 8.3**

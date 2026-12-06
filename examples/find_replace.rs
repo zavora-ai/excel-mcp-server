@@ -6,7 +6,6 @@ use excel_mcp_server::store::{WorkbookEntry, WorkbookStore};
 use excel_mcp_server::tools::data::find_replace;
 use excel_mcp_server::tools::workbook::save_workbook;
 use excel_mcp_server::types::inputs::{FindReplaceInput, SaveWorkbookInput};
-use std::time::Instant;
 
 fn main() {
     println!("=== Find and Replace Example ===\n");
@@ -14,12 +13,7 @@ fn main() {
 
     // Step 1: Create store and workbook
     let mut store = WorkbookStore::new();
-    let entry = WorkbookEntry {
-        id: String::new(),
-        data: zavora_xlsx::Workbook::new(),
-        read_only: false,
-        last_access: Instant::now(),
-    };
+    let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
     let id = store.insert(entry).unwrap();
     println!("Created workbook with ID: {}", id);
 
@@ -69,6 +63,7 @@ fn main() {
         SaveWorkbookInput {
             workbook_id: id.clone(),
             file_path: "output/find_replace_example.xlsx".to_string(),
+            overwrite: true,
         },
     )
     .unwrap();

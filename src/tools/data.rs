@@ -334,17 +334,32 @@ pub fn fill_series(
     let (r1, c1, r2, c2) = zavora_xlsx::utility::parse_range_ref(&input.source_range)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-    let ws = entry
-        .data
-        .worksheet(idx)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-
     let fill_type = input
         .fill_type
         .unwrap_or(crate::types::enums::FillType::Linear);
     let direction = input
         .direction
         .unwrap_or(crate::types::enums::FillDirection::Down);
+    // The fill must end inside the sheet; past its edge the index arithmetic below overflows.
+    let room = match direction {
+        crate::types::enums::FillDirection::Down => super::common::LAST_ROW - r2,
+        crate::types::enums::FillDirection::Right => u32::from(super::common::LAST_COL - c2),
+    };
+    if input.fill_count > room {
+        return Ok(error(
+            ErrorCategory::InvalidInput,
+            &format!(
+                "fill_count {} runs past the edge of the sheet; at most {room} cells fit after {}",
+                input.fill_count, input.source_range
+            ),
+            "Reduce fill_count, or start the series further from the edge.",
+        ));
+    }
+
+    let ws = entry
+        .data
+        .worksheet(idx)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     // Read seed values
     let seeds: Vec<zavora_xlsx::CellValue> = match direction {
@@ -873,16 +888,10 @@ pub fn split_column(
 mod tests {
     use super::*;
     use crate::store::{WorkbookEntry, WorkbookStore};
-    use std::time::Instant;
 
     fn setup() -> (WorkbookStore, String) {
         let mut store = WorkbookStore::new();
-        let entry = WorkbookEntry {
-            id: String::new(),
-            data: zavora_xlsx::Workbook::new(),
-            read_only: false,
-            last_access: Instant::now(),
-        };
+        let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
         let id = store.insert(entry).unwrap();
         (store, id)
     }
@@ -1510,12 +1519,7 @@ mod tests {
             has_header in proptest::bool::ANY,
         ) {
             let mut store = WorkbookStore::new();
-            let entry = WorkbookEntry {
-                id: String::new(),
-                data: zavora_xlsx::Workbook::new(),
-                read_only: false,
-                last_access: Instant::now(),
-            };
+            let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
             let id = store.insert(entry).unwrap();
 
             // Write data
@@ -1599,12 +1603,7 @@ mod tests {
             find_str in "[a-z]{2,4}",
         ) {
             let mut store = WorkbookStore::new();
-            let entry = WorkbookEntry {
-                id: String::new(),
-                data: zavora_xlsx::Workbook::new(),
-                read_only: false,
-                last_access: Instant::now(),
-            };
+            let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
             let id = store.insert(entry).unwrap();
 
             // Write data, some containing the find string
@@ -1658,12 +1657,7 @@ mod tests {
             fill_count in 1u32..=10,
         ) {
             let mut store = WorkbookStore::new();
-            let entry = WorkbookEntry {
-                id: String::new(),
-                data: zavora_xlsx::Workbook::new(),
-                read_only: false,
-                last_access: Instant::now(),
-            };
+            let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
             let id = store.insert(entry).unwrap();
 
             // Write seed values
@@ -1715,12 +1709,7 @@ mod tests {
             fill_count in 1u32..=15,
         ) {
             let mut store = WorkbookStore::new();
-            let entry = WorkbookEntry {
-                id: String::new(),
-                data: zavora_xlsx::Workbook::new(),
-                read_only: false,
-                last_access: Instant::now(),
-            };
+            let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
             let id = store.insert(entry).unwrap();
 
             {
@@ -1768,12 +1757,7 @@ mod tests {
             has_header in proptest::bool::ANY,
         ) {
             let mut store = WorkbookStore::new();
-            let entry = WorkbookEntry {
-                id: String::new(),
-                data: zavora_xlsx::Workbook::new(),
-                read_only: false,
-                last_access: Instant::now(),
-            };
+            let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
             let id = store.insert(entry).unwrap();
 
             let mut all_values = values.clone();
@@ -1837,12 +1821,7 @@ mod tests {
             use std::hash::{Hash, Hasher};
 
             let mut store = WorkbookStore::new();
-            let entry = WorkbookEntry {
-                id: String::new(),
-                data: zavora_xlsx::Workbook::new(),
-                read_only: false,
-                last_access: Instant::now(),
-            };
+            let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
             let id = store.insert(entry).unwrap();
 
             // Write original data
@@ -1914,12 +1893,7 @@ mod tests {
             values in proptest::collection::vec("[a-c]", 3..=10),
         ) {
             let mut store = WorkbookStore::new();
-            let entry = WorkbookEntry {
-                id: String::new(),
-                data: zavora_xlsx::Workbook::new(),
-                read_only: false,
-                last_access: Instant::now(),
-            };
+            let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
             let id = store.insert(entry).unwrap();
 
             {
@@ -1971,12 +1945,7 @@ mod tests {
             let original = parts.join(delimiter);
 
             let mut store = WorkbookStore::new();
-            let entry = WorkbookEntry {
-                id: String::new(),
-                data: zavora_xlsx::Workbook::new(),
-                read_only: false,
-                last_access: Instant::now(),
-            };
+            let entry = WorkbookEntry::new(zavora_xlsx::Workbook::new());
             let id = store.insert(entry).unwrap();
 
             {

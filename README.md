@@ -12,9 +12,13 @@ cargo install excel-mcp-server
 
 This compiles and installs the binary to `~/.cargo/bin/excel-mcp-server`.
 
-> Requires [Rust](https://rustup.rs/) 1.88+. If you don't have Rust: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
+> Requires [Rust](https://rustup.rs/) 1.89+. If you don't have Rust: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
 
 ## Client Configuration
+
+The server reads and writes files only inside its **root directories**. Name them with
+`--root` (repeatable) or `EXCEL_MCP_ROOTS`; without either, the working directory the client
+starts the server in is the only root. See [File Access](#file-access).
 
 ### Claude Desktop
 
@@ -24,7 +28,8 @@ Add to `claude_desktop_config.json`:
 {
   "mcpServers": {
     "excel": {
-      "command": "excel-mcp-server"
+      "command": "excel-mcp-server",
+      "args": ["--root", "/Users/you/Documents/Spreadsheets"]
     }
   }
 }
@@ -39,6 +44,7 @@ Add to `.kiro/settings/mcp.json`:
   "mcpServers": {
     "excel": {
       "command": "excel-mcp-server",
+      "args": ["--root", "/Users/you/Documents/Spreadsheets"],
       "autoApprove": []
     }
   }
@@ -53,7 +59,8 @@ Add to `.cursor/mcp.json`:
 {
   "mcpServers": {
     "excel": {
-      "command": "excel-mcp-server"
+      "command": "excel-mcp-server",
+      "env": { "EXCEL_MCP_ROOTS": "/Users/you/Documents/Spreadsheets:/Users/you/Downloads" }
     }
   }
 }
@@ -64,14 +71,40 @@ Add to `.cursor/mcp.json`:
 For web-based MCP clients:
 
 ```bash
-excel-mcp-server http
+excel-mcp-server http --root ~/Documents/Spreadsheets
 ```
 
-Starts a streamable HTTP server on `127.0.0.1:8080`. Point your client at `http://localhost:8080/mcp`.
+Starts a Streamable HTTP server on `127.0.0.1:8080`. Point your client at `http://localhost:8080/mcp`.
+
+| Setting | Default | Effect |
+|---|---|---|
+| `BIND_ADDRESS` | `127.0.0.1:8080` | Listen address. A non-loopback address is refused unless `EXCEL_MCP_AUTH_TOKEN` is set. |
+| `EXCEL_MCP_AUTH_TOKEN` | unset | Every request must send `Authorization: Bearer <token>`; others get `401`. |
+| `EXCEL_MCP_ALLOWED_ORIGINS` | empty | Browser origins allowed to call the server, e.g. `https://app.example.com:443`. A request with any other `Origin` gets `403`; requests without `Origin` (non-browser clients) are unaffected. CORS headers are sent only for these origins. |
+| `EXCEL_MCP_ALLOWED_HOSTS` | `localhost`, `127.0.0.1`, `::1` | Accepted `Host` values, the DNS-rebinding guard. Set it when serving under a real hostname. |
+| `WEB_CLIENT_DIR` | `./web-client` | Static files served next to `/mcp` when the directory exists. |
 
 ```bash
-BIND_ADDRESS=0.0.0.0:3000 excel-mcp-server http
+BIND_ADDRESS=0.0.0.0:3000 EXCEL_MCP_AUTH_TOKEN="$(openssl rand -hex 32)" \
+  EXCEL_MCP_ALLOWED_HOSTS=sheets.internal.example:3000 excel-mcp-server http --root /srv/sheets
 ```
+
+Workbook handles live in one store for the whole process, so a `workbook_id` returned by one
+request resolves in later requests — including `2026-07-28` requests, which carry no session.
+
+## File Access
+
+| Rule | Behaviour |
+|---|---|
+| Roots | `--root DIR` (repeatable), else `EXCEL_MCP_ROOTS` (a `PATH`-style list), else the working directory. The server refuses to start if a root is not an existing directory. |
+| Containment | A path is accepted only when its canonical form — `..` collapsed, symbolic links followed — is inside a root. A symlink inside a root that points outside is refused. Missing paths outside the roots are reported as refused, not missing. |
+| Relative paths | Resolve against the first root, not the server's working directory. |
+| File size | Workbooks and images larger than `EXCEL_MCP_MAX_FILE_BYTES` (default 100 MiB) are refused. zavora-xlsx further caps decompression at 200 MiB per part and 1 GiB per workbook. |
+| Save targets | Must end in `.xlsx`, `.xlsm`, `.xltx` or `.xltm`; the extension picks the file type. The directory must exist. |
+| Overwrite | An existing file is replaced only with `overwrite: true`, except the file the workbook was opened from or last saved to. |
+| Atomic writes | Saves go to a temporary file in the same directory and are renamed into place, so a failed save leaves the old file intact. |
+| Macros | VBA projects are carried through unchanged and never run. A workbook holding one cannot be saved as `.xlsx`/`.xltx`; save it as `.xlsm`/`.xltm`. |
+| Formulas | Evaluated by zavora-xlsx's built-in engine on save; no function performs I/O. |
 
 ## Features
 
@@ -94,8 +127,10 @@ BIND_ADDRESS=0.0.0.0:3000 excel-mcp-server http
 - **Sheet metadata** — read used range, hyperlinks, merged ranges, embedded charts
 - **Custom XML parts** — add and read custom XML by namespace
 - **Custom document properties** — text, number, integer, boolean, datetime
-- **Two transports** — stdio for CLI clients, streamable HTTP for web clients
+- **Two transports** — stdio for CLI clients, Streamable HTTP (origin checks, optional bearer token) for web clients
 - **In-memory workbook store** — 10-workbook capacity with 30-minute TTL eviction
+- **Confined file access** — root directories, symlink-safe paths, size limits, overwrite protection
+- **Current MCP** — tool annotations, structured results with an output schema, `isError` failures, and workbooks/sheets as resources
 
 ## Tools Reference (93 tools)
 
@@ -104,9 +139,9 @@ BIND_ADDRESS=0.0.0.0:3000 excel-mcp-server http
 | Tool | Description |
 |---|---|
 | `create_workbook` | Create a new empty workbook in memory |
-| `open_workbook` | Open an existing xlsx file (edit or read-only mode) |
-| `save_workbook` | Save to disk as xlsx (formulas recalculated automatically) |
-| `close_workbook` | Close and free memory |
+| `open_workbook` | Open a workbook inside the roots (edit or read-only mode) |
+| `save_workbook` | Save inside the roots as .xlsx/.xlsm/.xltx/.xltm (formulas recalculated); `overwrite: true` to replace another existing file |
+| `close_workbook` | Close and free the slot; unsaved changes are discarded |
 
 ### Workbook Configuration (1)
 
@@ -210,7 +245,7 @@ BIND_ADDRESS=0.0.0.0:3000 excel-mcp-server http
 
 | Tool | Description |
 |---|---|
-| `add_image` | Embed PNG or JPEG |
+| `add_image` | Embed a PNG or JPEG file from inside the roots |
 | `add_shape` | Rectangle, ellipse, arrow, callout, text box with fill and outline |
 
 ### Pivot Tables (1)
@@ -273,8 +308,8 @@ BIND_ADDRESS=0.0.0.0:3000 excel-mcp-server http
 
 | Tool | Description |
 |---|---|
-| `save_workbook_advanced` | Save as template, encrypted, or parallel. Formulas recalculated. |
-| `open_workbook_encrypted` | Open password-protected workbooks |
+| `save_workbook_advanced` | Save with an explicit format: `xlsx`, `xlsm`, `template`, `template_macro`, `parallel` (encrypted save is not supported yet and returns an error). Same file rules as `save_workbook`. |
+| `open_workbook_encrypted` | Open a workbook with a password; decryption is not implemented yet, so unencrypted files open and encrypted ones return an error |
 
 ### Read Enhancements (3)
 
@@ -313,7 +348,8 @@ BIND_ADDRESS=0.0.0.0:3000 excel-mcp-server http
      title: "Quarterly Sales", cell: "A5",
      style: 26, show_data_table: true }
 
-6. save_workbook { ..., file_path: "./quarterly_report.xlsx" }
+6. save_workbook { ..., file_path: "quarterly_report.xlsx" }
+   → saved inside the first root
 ```
 
 ## Architecture
@@ -323,6 +359,8 @@ src/
 ├── main.rs            Entry point — stdio or HTTP transport
 ├── server.rs          MCP tool router — 93 tools registered
 ├── store.rs           In-memory workbook store with TTL eviction
+├── files.rs           Root directories, path confinement, atomic writes
+├── resources.rs       Open workbooks and sheets as MCP resources
 ├── lib.rs             Crate root
 ├── error.rs           Error types
 ├── cell_ref.rs        A1 notation parsing
@@ -359,17 +397,56 @@ src/
 
 ### Response Format
 
+Every tool returns the same JSON envelope as `structuredContent`, described by the tool's
+`outputSchema`, with a serialized copy in a text block for clients that read only text.
+
 Success:
 ```json
 { "status": "success", "message": "...", "data": { ... } }
 ```
 
-Error:
+Error — the result also sets `isError: true`, so the model sees the failure and can retry:
 ```json
-{ "status": "error", "category": "not_found", "message": "...", "suggestion": "..." }
+{ "status": "error", "message": "...",
+  "data": { "category": "not_found", "description": "...", "suggestion": "..." } }
 ```
 
-Error categories: `not_found`, `io_error`, `engine_unsupported`, `capacity_exceeded`
+Error categories: `not_found`, `invalid_input`, `permission_denied`, `io_error`,
+`parse_error`, `engine_unsupported`, `capacity_exceeded`, `evicted`.
+
+### Tool Annotations
+
+Every tool carries a `title` and all four hints. `openWorldHint` is `false` throughout: tools
+touch only open workbooks and files inside the roots.
+
+| Kind | readOnly | destructive | idempotent | Examples |
+|---|---|---|---|---|
+| Reads | true | false | true | `read_sheet`, `read_cell`, `search_cells`, `describe_workbook` |
+| Additions | false | false | false | `create_workbook`, `open_workbook`, `add_chart`, `add_sheet` |
+| Settings and formatting | false | false | true | `set_cell_format`, `freeze_panes`, `rename_sheet` |
+| Overwrites and deletions | false | true | varies | `write_cells`, `delete_sheet`, `sort_range`, `save_workbook`, `close_workbook` |
+
+`destructiveHint: true` marks tools that can overwrite or remove cell values, formulas, sheets
+or files, or discard unsaved work.
+
+### Resources
+
+| URI | Content |
+|---|---|
+| `excel://workbooks/{workbook_id}` | JSON summary of an open workbook: file, mode, sheets |
+| `excel://workbooks/{workbook_id}/sheets/{sheet_index}` | The sheet as CSV (up to 1 MiB; use `read_sheet` for more) |
+
+`resources/list` lists every open workbook and its sheets.
+
+### Limits
+
+| Limit | Value |
+|---|---|
+| Open workbooks | 10, each discarded after 30 minutes without use |
+| File read | 100 MiB (`EXCEL_MCP_MAX_FILE_BYTES`) |
+| `sheet_to_csv` output | 1 MiB, cut at a row boundary with `truncated: true` |
+| `fill_series` | Must end inside the sheet |
+| `clone_column_formulas` | Rows within the sheet, at most 1,000,000 cells per call |
 
 ## Development
 
@@ -390,4 +467,15 @@ Copyright 2025 Zavora Technologies Ltd.
 
 ## rmcp and MCP compatibility
 
-This server is built with [`rmcp` 3.1.2](https://github.com/modelcontextprotocol/rust-sdk/releases/tag/rmcp-v3.1.2) and requires Rust 1.88 or newer. The rmcp 3 rollout retains legacy MCP initialization compatibility and targets MCP protocol revisions `2025-11-25` and `2026-07-28`.
+Built with [`rmcp` 3.12.1](https://github.com/modelcontextprotocol/rust-sdk/releases/tag/rmcp-v3.12.1)
+and requires Rust 1.89 or newer. The server speaks MCP `2026-07-28` (stateless requests,
+`server/discover`) and still answers the `initialize` handshake of `2025-11-25` and earlier
+clients.
+
+| Capability | Status |
+|---|---|
+| Tools with titles, annotations and output schema | Yes |
+| Structured content and `isError` results | Yes |
+| Resources and resource templates | Yes (open workbooks and sheets) |
+| Tool-list cache hints (`ttlMs`, `cacheScope`) | One hour, public |
+| Prompts, completions, sampling, roots, logging | Not used; roots and logging are deprecated in `2026-07-28`, and server logs go to stderr |
