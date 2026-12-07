@@ -54,6 +54,8 @@ pub struct WorkbookStore {
     max_capacity: usize,
     ttl: Duration,
     files: Option<FileAccess>,
+    /// Why file access is disabled, when it is.
+    files_error: Option<String>,
 }
 
 impl std::fmt::Debug for WorkbookStore {
@@ -73,27 +75,37 @@ impl WorkbookStore {
     /// When that configuration is invalid, every file operation fails with the reason, and the
     /// workbooks held in memory keep working.
     pub fn new() -> Self {
-        let files = match FileAccess::from_env() {
-            Ok(files) => Some(files),
-            Err(e) => {
-                tracing::error!(error = %e, "file access is disabled");
-                None
-            }
-        };
-        Self::build(files)
+        Self::from_file_access_result(FileAccess::from_env())
     }
 
     /// A store confined to `files`, ignoring the environment.
     pub fn from_file_access(files: FileAccess) -> Self {
-        Self::build(Some(files))
+        Self::build(Some(files), None)
     }
 
-    fn build(files: Option<FileAccess>) -> Self {
+    /// A store confined to `files`, or with file access disabled for the given reason. The
+    /// workbooks held in memory work either way; file tools return the reason.
+    pub fn from_file_access_result(files: Result<FileAccess, ExcelMcpError>) -> Self {
+        match files {
+            Ok(files) => Self::build(Some(files), None),
+            Err(e) => {
+                tracing::warn!(error = %e, "file access is disabled");
+                let reason = match e {
+                    ExcelMcpError::PermissionDenied(m) | ExcelMcpError::InvalidInput(m) => m,
+                    other => other.to_string(),
+                };
+                Self::build(None, Some(reason))
+            }
+        }
+    }
+
+    fn build(files: Option<FileAccess>, files_error: Option<String>) -> Self {
         Self {
             workbooks: HashMap::new(),
             max_capacity: DEFAULT_MAX_CAPACITY,
             ttl: DEFAULT_TTL,
             files,
+            files_error,
         }
     }
 
@@ -114,6 +126,7 @@ impl WorkbookStore {
     /// Replaces the directories tools may read and write, keeping the open workbooks.
     pub fn set_file_access(&mut self, files: FileAccess) {
         self.files = Some(files);
+        self.files_error = None;
     }
 
     /// The directories tools may read and write.
@@ -123,11 +136,11 @@ impl WorkbookStore {
     /// Returns [`ExcelMcpError::PermissionDenied`] when the configuration was invalid.
     pub fn files(&self) -> Result<&FileAccess, ExcelMcpError> {
         self.files.as_ref().ok_or_else(|| {
-            ExcelMcpError::PermissionDenied(format!(
-                "file access is disabled because the configured roots are invalid; set {} to \
-                 existing directories",
-                crate::files::ROOTS_ENV
-            ))
+            let reason = self
+                .files_error
+                .clone()
+                .unwrap_or_else(|| "file access is disabled".to_string());
+            ExcelMcpError::PermissionDenied(format!("file access is disabled: {reason}"))
         })
     }
 

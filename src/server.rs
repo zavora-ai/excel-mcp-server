@@ -57,11 +57,14 @@ impl ExcelMcpServer {
     }
 
     fn instructions(&self) -> String {
-        let roots = self
-            .roots
-            .as_deref()
-            .map(|r| format!(" ({r})"))
-            .unwrap_or_default();
+        let roots = self.roots.as_deref().map_or_else(
+            || {
+                " (none is configured yet, so file tools refuse until the server is restarted \
+                 with --root DIR or EXCEL_MCP_ROOTS)"
+                    .to_string()
+            },
+            |r| format!(" ({r})"),
+        );
         format!(
             "Excel workbook server powered by zavora-xlsx.\n\
              Workflow: create_workbook or open_workbook returns a workbook_id; pass it to every \
@@ -164,6 +167,35 @@ macro_rules! tool_fn {
     }};
 }
 
+/// Like `tool_fn!`, for a tool that changes a workbook: a workbook opened read-only is
+/// refused before the tool runs, rather than accepting edits it can never save.
+macro_rules! edit_fn {
+    ($store:expr, $module:path, $input:expr) => {
+        edit_fn!($store, $module, $input, false)
+    };
+    // `$reads`: this call only reads (a tool's "list" or "read" action), so it is allowed.
+    ($store:expr, $module:path, $input:expr, $reads:expr) => {{
+        let reads: bool = $reads;
+        let mut store = $store.write().await;
+        let input = $input;
+        if !reads && let Some(refusal) = read_only_refusal(&mut store, &input.workbook_id) {
+            return into_result(refusal);
+        }
+        run_tool(|| $module(&mut store, input))
+    }};
+}
+
+/// The error for an edit to a workbook opened with `read_only: true`, if `id` is one.
+fn read_only_refusal(store: &mut WorkbookStore, id: &str) -> Option<String> {
+    store.get(id).filter(|e| e.read_only).map(|_| {
+        error(
+            ErrorCategory::EngineUnsupported,
+            "This workbook was opened read-only, so it cannot be changed",
+            "Reopen the file with open_workbook and read_only: false to edit and save it.",
+        )
+    })
+}
+
 #[tool_router]
 impl ExcelMcpServer {
     // ── Workbook lifecycle (4) ──
@@ -249,7 +281,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<ConfigureWorkbookInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::configure_workbook, i)
+        edit_fn!(self.store, tools::expanded::configure_workbook, i)
     }
 
     // ── Sheet management (7) ──
@@ -317,7 +349,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn add_sheet(&self, Parameters(i): Parameters<AddSheetInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::sheets::add_sheet, i)
+        edit_fn!(self.store, tools::sheets::add_sheet, i)
     }
 
     #[tool(
@@ -332,7 +364,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn rename_sheet(&self, Parameters(i): Parameters<RenameSheetInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::sheets::rename_sheet, i)
+        edit_fn!(self.store, tools::sheets::rename_sheet, i)
     }
 
     #[tool(
@@ -347,7 +379,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn delete_sheet(&self, Parameters(i): Parameters<DeleteSheetInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::sheets::delete_sheet, i)
+        edit_fn!(self.store, tools::sheets::delete_sheet, i)
     }
 
     #[tool(
@@ -365,7 +397,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<MoveWorksheetInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::move_worksheet, i)
+        edit_fn!(self.store, tools::expanded::move_worksheet, i)
     }
 
     // ── Read (4) ──
@@ -444,7 +476,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn write_cells(&self, Parameters(i): Parameters<WriteCellsInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::write::write_cells, i)
+        edit_fn!(self.store, tools::write::write_cells, i)
     }
 
     #[tool(
@@ -459,7 +491,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn write_row(&self, Parameters(i): Parameters<WriteRowInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::write::write_row, i)
+        edit_fn!(self.store, tools::write::write_row, i)
     }
 
     #[tool(
@@ -474,7 +506,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn write_column(&self, Parameters(i): Parameters<WriteColumnInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::write::write_column, i)
+        edit_fn!(self.store, tools::write::write_column, i)
     }
 
     #[tool(
@@ -492,7 +524,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<WriteRichTextInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::write_rich_text, i)
+        edit_fn!(self.store, tools::expanded::write_rich_text, i)
     }
 
     // ── Formulas (1) ──
@@ -512,7 +544,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<WriteFormulaConsolidatedInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::write_formula_consolidated, i)
+        edit_fn!(self.store, tools::expanded::write_formula_consolidated, i)
     }
 
     // ── Cell operations (1) ──
@@ -529,7 +561,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn manage_cell(&self, Parameters(i): Parameters<ManageCellInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::manage_cell, i)
+        edit_fn!(self.store, tools::expanded::manage_cell, i)
     }
 
     // ── Formatting (2) ──
@@ -549,7 +581,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<SetCellFormatInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::format::set_cell_format, i)
+        edit_fn!(self.store, tools::format::set_cell_format, i)
     }
 
     #[tool(
@@ -564,7 +596,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn merge_cells(&self, Parameters(i): Parameters<MergeCellsInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::format::merge_cells, i)
+        edit_fn!(self.store, tools::format::merge_cells, i)
     }
 
     // ── High-level formatting (7) ──
@@ -581,7 +613,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn batch_format(&self, Parameters(i): Parameters<BatchFormatInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::format::batch_format, i)
+        edit_fn!(self.store, tools::format::batch_format, i)
     }
 
     #[tool(
@@ -596,7 +628,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn apply_theme(&self, Parameters(i): Parameters<ApplyThemeInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::format::apply_theme, i)
+        edit_fn!(self.store, tools::format::apply_theme, i)
     }
 
     #[tool(
@@ -611,7 +643,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn copy_format(&self, Parameters(i): Parameters<CopyFormatInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::format::copy_format, i)
+        edit_fn!(self.store, tools::format::copy_format, i)
     }
 
     #[tool(
@@ -626,7 +658,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn apply_style(&self, Parameters(i): Parameters<ApplyStyleInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::format::apply_style, i)
+        edit_fn!(self.store, tools::format::apply_style, i)
     }
 
     #[tool(
@@ -644,7 +676,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<FormatAsTableHeaderInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::format::format_as_table_header, i)
+        edit_fn!(self.store, tools::format::format_as_table_header, i)
     }
 
     #[tool(
@@ -662,7 +694,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<FormatAsTableRangeInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::format::format_as_table_range, i)
+        edit_fn!(self.store, tools::format::format_as_table_range, i)
     }
 
     #[tool(
@@ -697,7 +729,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn write_grid(&self, Parameters(i): Parameters<WriteGridInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::write::write_grid, i)
+        edit_fn!(self.store, tools::write::write_grid, i)
     }
 
     #[tool(
@@ -715,7 +747,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<WriteRowRangeInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::write::write_row_range, i)
+        edit_fn!(self.store, tools::write::write_row_range, i)
     }
 
     #[tool(
@@ -733,7 +765,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<CloneColumnFormulasInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::write::clone_column_formulas, i)
+        edit_fn!(self.store, tools::write::clone_column_formulas, i)
     }
 
     // ── Row/column format (1) ──
@@ -753,7 +785,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<SetRowColumnFormatInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::set_row_column_format, i)
+        edit_fn!(self.store, tools::expanded::set_row_column_format, i)
     }
 
     // ── Dimensions (1) ──
@@ -773,7 +805,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<SetDimensionsInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::set_dimensions, i)
+        edit_fn!(self.store, tools::expanded::set_dimensions, i)
     }
 
     // ── Layout (4) ──
@@ -790,7 +822,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn freeze_panes(&self, Parameters(i): Parameters<FreezePanesInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::layout::freeze_panes, i)
+        edit_fn!(self.store, tools::layout::freeze_panes, i)
     }
 
     #[tool(
@@ -808,7 +840,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AutofitColumnsInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::autofit_columns, i)
+        edit_fn!(self.store, tools::expanded::autofit_columns, i)
     }
 
     #[tool(
@@ -823,7 +855,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn set_selection(&self, Parameters(i): Parameters<SetSelectionInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::set_selection, i)
+        edit_fn!(self.store, tools::expanded::set_selection, i)
     }
 
     #[tool(
@@ -841,7 +873,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<SetVisibilityInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::set_visibility, i)
+        edit_fn!(self.store, tools::expanded::set_visibility, i)
     }
 
     // ── Sheet settings (1) ──
@@ -861,7 +893,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<SetSheetSettingsInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::set_sheet_settings, i)
+        edit_fn!(self.store, tools::expanded::set_sheet_settings, i)
     }
 
     // ── Charts (1) ──
@@ -878,7 +910,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn add_chart(&self, Parameters(i): Parameters<AddChartEnhancedInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_chart_enhanced, i)
+        edit_fn!(self.store, tools::expanded::add_chart_enhanced, i)
     }
 
     // ── Tables, CF, DV, Sparklines (4) ──
@@ -895,7 +927,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn add_table(&self, Parameters(i): Parameters<AddTableInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::tables::add_table, i)
+        edit_fn!(self.store, tools::tables::add_table, i)
     }
 
     #[tool(
@@ -913,7 +945,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AddConditionalFormatInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::conditional::add_conditional_format, i)
+        edit_fn!(self.store, tools::conditional::add_conditional_format, i)
     }
 
     #[tool(
@@ -931,7 +963,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AddDataValidationInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::validation::add_data_validation, i)
+        edit_fn!(self.store, tools::validation::add_data_validation, i)
     }
 
     #[tool(
@@ -946,7 +978,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn add_sparkline(&self, Parameters(i): Parameters<AddSparklineInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::sparklines::add_sparkline, i)
+        edit_fn!(self.store, tools::sparklines::add_sparkline, i)
     }
 
     // ── Images (1) ──
@@ -963,7 +995,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn add_image(&self, Parameters(i): Parameters<AddImageInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::images::add_image, i)
+        edit_fn!(self.store, tools::images::add_image, i)
     }
 
     // ── Pivot tables (1) ──
@@ -983,7 +1015,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AddPivotTableInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_pivot_table, i)
+        edit_fn!(self.store, tools::expanded::add_pivot_table, i)
     }
 
     // ── Page setup (1) ──
@@ -1000,7 +1032,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn set_page_setup(&self, Parameters(i): Parameters<SetPageSetupInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::set_page_setup, i)
+        edit_fn!(self.store, tools::expanded::set_page_setup, i)
     }
 
     // ── Comments & links (2) ──
@@ -1020,7 +1052,12 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<ManageCommentsInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::manage_comments, i)
+        edit_fn!(
+            self.store,
+            tools::expanded::manage_comments,
+            i,
+            i.action == "read"
+        )
     }
 
     #[tool(
@@ -1035,7 +1072,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn add_link(&self, Parameters(i): Parameters<AddLinkInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_link, i)
+        edit_fn!(self.store, tools::expanded::add_link, i)
     }
 
     // ── Named ranges (1) ──
@@ -1055,7 +1092,12 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<ManageDefinedNamesInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::manage_defined_names, i)
+        edit_fn!(
+            self.store,
+            tools::expanded::manage_defined_names,
+            i,
+            i.action == "list"
+        )
     }
 
     // ── Row/column manipulation (2) ──
@@ -1072,7 +1114,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn modify_rows(&self, Parameters(i): Parameters<ModifyRowsInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::modify_rows, i)
+        edit_fn!(self.store, tools::expanded::modify_rows, i)
     }
 
     #[tool(
@@ -1090,7 +1132,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<ModifyColumnsInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::modify_columns, i)
+        edit_fn!(self.store, tools::expanded::modify_columns, i)
     }
 
     // ── Grouping (1) ──
@@ -1107,7 +1149,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn group(&self, Parameters(i): Parameters<GroupInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::group_consolidated, i)
+        edit_fn!(self.store, tools::expanded::group_consolidated, i)
     }
 
     // ── Protection (1) ──
@@ -1124,7 +1166,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn protect(&self, Parameters(i): Parameters<ProtectInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::protect_consolidated, i)
+        edit_fn!(self.store, tools::expanded::protect_consolidated, i)
     }
 
     // ── Autofilter (1) ──
@@ -1144,7 +1186,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<ManageAutofilterInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::manage_autofilter, i)
+        edit_fn!(self.store, tools::expanded::manage_autofilter, i)
     }
 
     // ── Error suppression (1) ──
@@ -1161,7 +1203,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn ignore_error(&self, Parameters(i): Parameters<IgnoreErrorInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::ignore_error, i)
+        edit_fn!(self.store, tools::expanded::ignore_error, i)
     }
 
     // ── ChartEx charts (3) ──
@@ -1181,7 +1223,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AddWaterfallChartInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_waterfall_chart, i)
+        edit_fn!(self.store, tools::expanded::add_waterfall_chart, i)
     }
 
     #[tool(
@@ -1199,7 +1241,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AddFunnelChartInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_funnel_chart, i)
+        edit_fn!(self.store, tools::expanded::add_funnel_chart, i)
     }
 
     #[tool(
@@ -1217,7 +1259,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AddTreemapChartInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_treemap_chart, i)
+        edit_fn!(self.store, tools::expanded::add_treemap_chart, i)
     }
 
     // ── Shapes (1) ──
@@ -1234,7 +1276,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn add_shape(&self, Parameters(i): Parameters<AddShapeInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_shape, i)
+        edit_fn!(self.store, tools::expanded::add_shape, i)
     }
 
     // ── Document properties (1) ──
@@ -1254,7 +1296,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<SetDocPropertiesInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::set_doc_properties, i)
+        edit_fn!(self.store, tools::expanded::set_doc_properties, i)
     }
 
     // ── New chart types (4) ──
@@ -1274,7 +1316,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AddSunburstChartInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_sunburst_chart, i)
+        edit_fn!(self.store, tools::expanded::add_sunburst_chart, i)
     }
 
     #[tool(
@@ -1292,7 +1334,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AddHistogramChartInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_histogram_chart, i)
+        edit_fn!(self.store, tools::expanded::add_histogram_chart, i)
     }
 
     #[tool(
@@ -1310,11 +1352,11 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AddBoxWhiskerChartInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_box_whisker_chart, i)
+        edit_fn!(self.store, tools::expanded::add_box_whisker_chart, i)
     }
 
     #[tool(
-        description = "Add a map chart (Excel 2016+ ChartEx). Geographic data with location names and values. map_level: 'country' or 'region'.",
+        description = "Add a filled map chart (Excel 2016+ ChartEx) from location names and values. map_level: 'country' or 'region'. The file carries no map shapes (no geography cache): Excel draws the regions from its online map service.",
         title = "Add Map Chart",
         annotations(
             read_only_hint = false,
@@ -1325,13 +1367,13 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn add_map_chart(&self, Parameters(i): Parameters<AddMapChartInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_map_chart, i)
+        edit_fn!(self.store, tools::expanded::add_map_chart, i)
     }
 
     // ── Interactive controls (3) ──
 
     #[tool(
-        description = "Add a slicer — interactive filter for a pivot table. Specify pivot_table_name and field_name.",
+        description = "Not supported yet: always returns an engine_unsupported error, because the server cannot write a slicer Excel shows. Filter the source data, or add the slicer in Excel.",
         title = "Add Slicer",
         annotations(
             read_only_hint = false,
@@ -1342,11 +1384,11 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn add_slicer(&self, Parameters(i): Parameters<AddSlicerInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_slicer, i)
+        edit_fn!(self.store, tools::expanded::add_slicer, i)
     }
 
     #[tool(
-        description = "Add a timeline — date filter for a pivot table. Specify pivot_table_name and date field_name.",
+        description = "Not supported yet: always returns an engine_unsupported error, because the server cannot write a timeline Excel shows. Group dates with add_pivot_table date_groups instead.",
         title = "Add Timeline",
         annotations(
             read_only_hint = false,
@@ -1357,11 +1399,11 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn add_timeline(&self, Parameters(i): Parameters<AddTimelineInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_timeline, i)
+        edit_fn!(self.store, tools::expanded::add_timeline, i)
     }
 
     #[tool(
-        description = "Add a form control: control_type='button', 'checkbox', 'dropdown', or 'spinner'. Checkbox supports cell_link, dropdown takes comma-separated input_range.",
+        description = "Add a legacy form control: control_type 'button', 'checkbox', 'spinner', 'dropdown', 'radio', 'scroll_bar', 'group_box' or 'label'. cell_link links the control's value to a cell; a dropdown takes its items from input_range (e.g. Sheet1!$A$2:$A$6).",
         title = "Add Form Control",
         annotations(
             read_only_hint = false,
@@ -1375,7 +1417,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AddFormControlInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_form_control, i)
+        edit_fn!(self.store, tools::expanded::add_form_control, i)
     }
 
     // ── Advanced save/open (2) ──
@@ -1433,7 +1475,12 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<ManageNamedRangesInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::manage_named_ranges, i)
+        edit_fn!(
+            self.store,
+            tools::expanded::manage_named_ranges,
+            i,
+            i.action == "list"
+        )
     }
 
     // ── Sheet metadata (1) ──
@@ -1473,13 +1520,13 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AddChartSheetInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_chart_sheet, i)
+        edit_fn!(self.store, tools::expanded::add_chart_sheet, i)
     }
 
     // ── Threaded comments (1) ──
 
     #[tool(
-        description = "Add a modern threaded comment with author, text, optional timestamp, and replies. Unlike legacy comments, these support conversation threads.",
+        description = "Not supported yet: always returns an engine_unsupported error, because Excel does not show the threads the server can write. Use manage_comments (action 'add') for a note.",
         title = "Add Threaded Comment",
         annotations(
             read_only_hint = false,
@@ -1493,7 +1540,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AddThreadedCommentInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_threaded_comment, i)
+        edit_fn!(self.store, tools::expanded::add_threaded_comment, i)
     }
 
     // ── Granular protection (1) ──
@@ -1513,7 +1560,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<ProtectSheetAdvancedInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::protect_sheet_advanced, i)
+        edit_fn!(self.store, tools::expanded::protect_sheet_advanced, i)
     }
 
     // ── Custom properties (1) ──
@@ -1533,7 +1580,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<SetCustomPropertyInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::set_custom_property, i)
+        edit_fn!(self.store, tools::expanded::set_custom_property, i)
     }
 
     // ── Read enhancements (2) ──
@@ -1591,7 +1638,12 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<ManageCustomXmlInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::manage_custom_xml, i)
+        edit_fn!(
+            self.store,
+            tools::expanded::manage_custom_xml,
+            i,
+            i.action == "read"
+        )
     }
 
     // ── External connections (1) ──
@@ -1611,7 +1663,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<AddConnectionInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::add_connection, i)
+        edit_fn!(self.store, tools::expanded::add_connection, i)
     }
 
     // ── SST optimization (1) ──
@@ -1631,7 +1683,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<SetSstThresholdInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::set_sst_threshold, i)
+        edit_fn!(self.store, tools::expanded::set_sst_threshold, i)
     }
 
     // ── JSON rows (1) ──
@@ -1651,7 +1703,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<WriteJsonRowsInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::expanded::write_json_rows, i)
+        edit_fn!(self.store, tools::expanded::write_json_rows, i)
     }
 
     // ── Data operations (9) ──
@@ -1668,7 +1720,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn sort_range(&self, Parameters(i): Parameters<SortRangeInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::data::sort_range, i)
+        edit_fn!(self.store, tools::data::sort_range, i)
     }
 
     #[tool(
@@ -1683,7 +1735,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn find_replace(&self, Parameters(i): Parameters<FindReplaceInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::data::find_replace, i)
+        edit_fn!(self.store, tools::data::find_replace, i)
     }
 
     #[tool(
@@ -1698,7 +1750,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn fill_series(&self, Parameters(i): Parameters<FillSeriesInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::data::fill_series, i)
+        edit_fn!(self.store, tools::data::fill_series, i)
     }
 
     #[tool(
@@ -1716,7 +1768,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<DeleteRowsWhereInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::data::delete_rows_where, i)
+        edit_fn!(self.store, tools::data::delete_rows_where, i)
     }
 
     #[tool(
@@ -1731,7 +1783,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn copy_sheet(&self, Parameters(i): Parameters<CopySheetInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::sheets::copy_sheet, i)
+        edit_fn!(self.store, tools::sheets::copy_sheet, i)
     }
 
     #[tool(
@@ -1746,7 +1798,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn copy_range(&self, Parameters(i): Parameters<CopyRangeInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::data::copy_range, i)
+        edit_fn!(self.store, tools::data::copy_range, i)
     }
 
     #[tool(
@@ -1764,7 +1816,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<TransposeRangeInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::data::transpose_range, i)
+        edit_fn!(self.store, tools::data::transpose_range, i)
     }
 
     #[tool(
@@ -1782,7 +1834,7 @@ impl ExcelMcpServer {
         &self,
         Parameters(i): Parameters<RemoveDuplicatesInput>,
     ) -> CallToolResult {
-        tool_fn!(self.store, tools::data::remove_duplicates, i)
+        edit_fn!(self.store, tools::data::remove_duplicates, i)
     }
 
     #[tool(
@@ -1797,7 +1849,7 @@ impl ExcelMcpServer {
         output_schema = envelope_schema()
     )]
     async fn split_column(&self, Parameters(i): Parameters<SplitColumnInput>) -> CallToolResult {
-        tool_fn!(self.store, tools::data::split_column, i)
+        edit_fn!(self.store, tools::data::split_column, i)
     }
 }
 

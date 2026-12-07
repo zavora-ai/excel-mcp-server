@@ -15,13 +15,15 @@ Serves the Excel MCP tools over stdio, or over Streamable HTTP with `http`.
 Options:
   --root DIR   A directory the tools may read and write. Repeat for several.
                Defaults to EXCEL_MCP_ROOTS (a PATH-style list), then the
-               current working directory.
+               current working directory. Started from / with neither,
+               the server allows no directory and file tools refuse.
   -h, --help   Show this help.
   -V, --version
 
 Environment:
   EXCEL_MCP_ROOTS            Root directories when no --root is given.
   EXCEL_MCP_MAX_FILE_BYTES   Largest workbook or image read (default 104857600).
+  RUST_LOG                   Log level written to stderr (default info).
   BIND_ADDRESS               HTTP listen address (default 127.0.0.1:8080).
   EXCEL_MCP_AUTH_TOKEN       Bearer token every HTTP request must carry. Required
                              when BIND_ADDRESS is not a loopback address.
@@ -71,7 +73,11 @@ fn parse_args() -> Result<Option<Args>, String> {
 
 #[tokio::main]
 async fn main() {
+    // RUST_LOG picks the level (e.g. RUST_LOG=warn); info by default.
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt()
+        .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .init();
@@ -93,12 +99,17 @@ async fn main() {
 
 async fn run(args: Args) -> anyhow::Result<()> {
     let files = if args.roots.is_empty() {
-        FileAccess::from_env()?
+        FileAccess::from_env()
     } else {
-        FileAccess::new(&args.roots)?.with_limits_from_env()?
+        FileAccess::new(&args.roots).and_then(FileAccess::with_limits_from_env)
     };
-    tracing::info!(roots = %files.describe_roots(), "file access confined");
-    let store = Arc::new(RwLock::new(WorkbookStore::from_file_access(files)));
+    match &files {
+        Ok(files) => tracing::info!(roots = %files.describe_roots(), "file access confined"),
+        // Started anyway: in-memory workbooks still work, and every file tool explains how to
+        // name a root, which a client that launched the server from `/` can act on.
+        Err(e) => tracing::warn!(error = %e, "no directory is allowed; file tools will fail"),
+    }
+    let store = Arc::new(RwLock::new(WorkbookStore::from_file_access_result(files)));
 
     if args.http {
         run_http(store).await
@@ -148,8 +159,10 @@ async fn require_bearer(
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::as_bytes)
+        // The auth scheme is case-insensitive (RFC 9110 section 11.1).
+        .and_then(|v| v.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim().as_bytes())
         .unwrap_or_default();
     // Compared without an early exit so response timing does not reveal the token.
     let expected = token.as_bytes();

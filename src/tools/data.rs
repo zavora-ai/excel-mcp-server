@@ -454,8 +454,14 @@ pub fn fill_series(
         }
     }
 
+    let message = if cells_filled == 0 {
+        "No cells filled: the seed cells in source_range are empty or not numbers or dates; \
+         write the first values of the series there first"
+    } else {
+        "Series filled"
+    };
     Ok(success(
-        "Series filled",
+        message,
         FillSeriesResult {
             cells_filled: cells_filled as usize,
         },

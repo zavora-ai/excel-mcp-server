@@ -64,6 +64,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Over Streamable HTTP, workbook handles now resolve across requests. `2026-07-28` requests
   are served statelessly, and each request previously got a fresh, empty store.
 
+Workbooks that Microsoft Excel opened only through a repair prompt (zavora-xlsx 0.2 fixes the
+writer side):
+
+| Tool | Before | Now |
+|---|---|---|
+| `add_conditional_format` `data_bar` | `<x14:dataBar>` without its namespace; Excel replaced the sheet and its data was lost | Excel 2010 data bar written in the sheet's extension list with its namespaces declared |
+| `add_chart_sheet` with a chart on a later sheet | Save failed: "Duplicate filename drawing2.xml" | Saved |
+| `manage_named_ranges`, `manage_defined_names` | A formula given with `=` was stored with it and Excel removed the name; invalid and duplicate names were accepted; `update`/`remove` reported success when nothing matched | `=` is dropped; names Excel rejects and duplicates are refused; `update`/`remove` report a missing name |
+| `add_histogram_chart` | Written with a `histogram` layout Excel does not know; Excel removed the drawing | A binned column series (and a Pareto line) |
+| `add_map_chart` | Geography written as unknown elements; Excel removed the drawing | Schema-valid geography; Excel keeps the chart. An unknown `map_level` is refused |
+| `add_chart` `gradient` | `position: 100` written as 10,000,000%; Excel repaired the chart | `position` is a percentage, 0–100 |
+| `protect` `unprotect_range` | Range and title swapped (`sqref="Inputs"`); Excel repaired the sheet | Written as given; the range is checked |
+| `ignore_error` | Snake-case attribute (`number_stored_as_text="1"`) after the sheet's extension list | Excel's attribute name in schema order; unknown kinds and bad ranges are refused |
+| `add_form_control` alone on a sheet | A relationship to a comments part that did not exist | Only the drawing relationship |
+| `add_form_control` on a sheet with notes | The form controls were dropped | Notes and controls share the sheet's legacy drawing |
+| Cell text with a control character (`U+0007`) | The sheet's XML was not well-formed | Written as Excel writes it (`_x0007_`) |
+| `add_connection`, `manage_custom_xml`, `set_custom_property` | Parts written but never linked, so Excel ignored them | Linked from the workbook or package |
+
+Formula results:
+
+- Cross-sheet references (`=Sheet1!B2`, `SUM(Sheet1!B2:B4)`) and defined names (`SUM(Amounts)`)
+  are computed. They were evaluated on the formula's own sheet and as `A1`, so they cached 0;
+  two cross-sheet `SUMIF`s formed a false circular reference and every formula in the
+  workbook cached 0.
+- A formula the engine cannot compute — unsupported function, unknown sheet or name, array
+  formula, or one depending on such a cell or on a circular reference — is saved with no cached
+  value instead of 0. Text, boolean and error results are cached as such; a text result used to
+  replace the formula with a constant.
+- `save_workbook` and `save_workbook_advanced` report the recalculation in
+  `data.formulas` (`computed`, `not_computed` with reasons, `circular_references`) and say so in
+  the message; the recalculation error was discarded.
+- `read_cell`, `read_sheet`, `sheet_to_csv` and `describe_workbook` compute formulas written
+  since the last save, mark a formula without a value `"computed": false` (with the reason in
+  `read_cell`'s message), and `sheet_to_csv` lists such cells under `data.not_computed`.
+- Text cells read as empty after a save, and a second save computed text criteria as empty.
+
+Other:
+
+- `describe_workbook`, `list_sheets` and `open_workbook` report dimensions and sample rows for a
+  workbook just opened; they reported every sheet as empty until it was read.
+- Started from `/` with no `--root` or `EXCEL_MCP_ROOTS`, the server allowed the whole file
+  system. It now allows no directory: file tools return `permission_denied` naming `--root` and
+  `EXCEL_MCP_ROOTS`, and in-memory workbooks still work. An invalid configured root disables file
+  access with the reason instead of stopping the server.
+- `permission_denied` suggestions name `--root` and `EXCEL_MCP_ROOTS`; size-limit, missing
+  directory and extension errors carry specific suggestions.
+- A workbook opened with `read_only: true` refuses every editing tool; it accepted edits it
+  could never save. `list`/`read` actions of `manage_named_ranges`, `manage_defined_names`,
+  `manage_comments` and `manage_custom_xml` still work on it.
+- `read_cell_format` and `describe_formatting` return formats set in the same session, and
+  `read_cell_format` returns JSON fields instead of a Rust debug string.
+- A format set on cells that hold no value (`set_cell_format` on an empty range) was lost on
+  save; ranges of up to 100,000 cells keep it.
+- Editing an opened workbook lost formats: a cell written with a new value lost its own, and
+  every formatted blank cell of an edited sheet lost its borders and fills.
+- `copy_format` and other range arguments accept a single cell (`A1`).
+- `write_row`, `write_column`, `write_grid` and `write_json_rows` describe their items (string,
+  number, boolean or null) instead of `items: true`, which strict schema validators reject.
+- `batch_format`'s `border_style` description lists the styles it accepts; it named presets
+  (`box`, `bottom_thick`) that were refused.
+- `fill_series` says when no cell was filled.
+- `RUST_LOG` sets the log level; `INFO` was always written.
+- Over HTTP, the bearer scheme is matched case-insensitively (`bearer` was refused).
+
+### Removed
+
+- `add_slicer`, `add_timeline` and `add_threaded_comment` return `engine_unsupported`. The parts
+  they wrote were never linked into the workbook, so Excel showed nothing. Use
+  `manage_comments` for a note.
+
 ## [0.2.2] - 2026-08-25
 
 ### Fixed

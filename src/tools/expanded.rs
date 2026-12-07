@@ -149,11 +149,12 @@ pub fn add_defined_name(
         Some(e) => e,
         None => return Ok(workbook_not_found(store, &input.workbook_id)),
     };
-    entry.data.define_name(&input.name, &input.formula);
-    Ok(success_no_data(&format!(
-        "Defined name '{}' added",
-        input.name
-    )))
+    checked_add_name(
+        &mut entry.data,
+        input.name.trim(),
+        &input.formula,
+        zavora_xlsx::DefinedNameScope::Workbook,
+    )
 }
 
 pub fn list_defined_names(
@@ -618,7 +619,12 @@ pub fn add_chart_enhanced(
             if let Some(ref g) = si.gradient {
                 let stops: Vec<([u8; 3], f64)> = g
                     .iter()
-                    .map(|gs| (parse_hex_color(&gs.color), gs.position))
+                    .map(|gs| {
+                        (
+                            parse_hex_color(&gs.color),
+                            gs.position.clamp(0.0, 100.0) / 100.0,
+                        )
+                    })
                     .collect();
                 s.set_gradient(stops);
             }
@@ -1110,12 +1116,36 @@ pub fn ignore_error(
         Some(i) => i,
         None => return Ok(sheet_err(&input.sheet_name)),
     };
+    if zavora_xlsx::worksheet::ignored_error_attribute(&input.error_type).is_none() {
+        return Ok(error(
+            ErrorCategory::InvalidInput,
+            &format!("Unknown error_type '{}'", input.error_type),
+            "Use one of: number_stored_as_text, formula, formula_range, unlocked_formula, \
+             empty_cell_reference, list_data_validation, calculated_column, eval_error, \
+             two_digit_text_year.",
+        ));
+    }
+    let Ok((r1, c1, r2, c2)) = zavora_xlsx::utility::parse_range_ref(&input.range) else {
+        return Ok(error(
+            ErrorCategory::InvalidInput,
+            &format!("'{}' is not a cell range", input.range),
+            "Use A1 notation, e.g. \"A1:A20\".",
+        ));
+    };
+    let sqref = format!(
+        "{}:{}",
+        zavora_xlsx::utility::to_a1(r1, c1),
+        zavora_xlsx::utility::to_a1(r2, c2)
+    );
     entry
         .data
         .worksheet(idx)
         .map_err(|e| anyhow::anyhow!("{e}"))?
-        .ignore_error(&input.error_type, &input.range);
-    Ok(success_no_data("Error ignored"))
+        .ignore_error(&input.error_type, &sqref);
+    Ok(success_no_data(&format!(
+        "Error indicators of type {} hidden on {sqref}",
+        input.error_type
+    )))
 }
 
 pub fn set_page_breaks(
@@ -1154,10 +1184,11 @@ pub fn unprotect_range(
         .data
         .worksheet(idx)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+    // The library takes the title first, then the range.
     if let Some(ref pw) = input.password {
-        ws.unprotect_range_with_password(&input.range, &input.title, pw);
+        ws.unprotect_range_with_password(&input.title, &input.range, pw);
     } else {
-        ws.unprotect_range(&input.range, &input.title);
+        ws.unprotect_range(&input.title, &input.range);
     }
     Ok(success_no_data(&format!(
         "Range {} unprotected",
@@ -1655,12 +1686,21 @@ pub fn manage_defined_names(
                 .collect();
             Ok(success("Defined names", names))
         }
-        _ => {
-            let name = input.name.as_deref().unwrap_or("");
+        "add" => {
+            let name = input.name.as_deref().unwrap_or("").trim();
             let formula = input.formula.as_deref().unwrap_or("");
-            entry.data.define_name(name, formula);
-            Ok(success_no_data(&format!("Defined name '{name}' added")))
+            checked_add_name(
+                &mut entry.data,
+                name,
+                formula,
+                zavora_xlsx::DefinedNameScope::Workbook,
+            )
         }
+        other => Ok(error(
+            ErrorCategory::InvalidInput,
+            &format!("Unknown action '{other}'"),
+            "Use 'add' or 'list'; manage_named_ranges also updates, removes and scopes names.",
+        )),
     }
 }
 
@@ -1729,14 +1769,33 @@ pub fn protect_consolidated(
                 .data
                 .worksheet(idx)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let range = input.range.as_deref().unwrap_or("A1:A1");
+            let Some(range) = input.range.as_deref() else {
+                return Ok(error(
+                    ErrorCategory::InvalidInput,
+                    "unprotect_range needs range",
+                    "Pass the cells that stay editable, e.g. \"B2:B10\".",
+                ));
+            };
+            let Ok((r1, c1, r2, c2)) = zavora_xlsx::utility::parse_range_ref(range) else {
+                return Ok(error(
+                    ErrorCategory::InvalidInput,
+                    &format!("'{range}' is not a cell range"),
+                    "Use A1 notation, e.g. \"B2:B10\".",
+                ));
+            };
+            let sqref = format!(
+                "{}:{}",
+                zavora_xlsx::utility::to_a1(r1, c1),
+                zavora_xlsx::utility::to_a1(r2, c2)
+            );
             let title = input.range_title.as_deref().unwrap_or("Range");
+            // The library takes the title first, then the range.
             if let Some(ref pw) = input.password {
-                ws.unprotect_range_with_password(range, title, pw);
+                ws.unprotect_range_with_password(title, &sqref, pw);
             } else {
-                ws.unprotect_range(range, title);
+                ws.unprotect_range(title, &sqref);
             }
-            Ok(success_no_data(&format!("Range {range} unprotected")))
+            Ok(success_no_data(&format!("Range {sqref} unprotected")))
         }
         _ => {
             // "sheet"
@@ -2398,7 +2457,14 @@ pub fn add_map_chart(
     if let Some(ref ml) = input.map_level {
         let level = match ml.as_str() {
             "region" => zavora_xlsx::MapLevel::Region,
-            _ => zavora_xlsx::MapLevel::Country,
+            "country" => zavora_xlsx::MapLevel::Country,
+            other => {
+                return Ok(error(
+                    ErrorCategory::InvalidInput,
+                    &format!("Unknown map_level '{other}'"),
+                    "Use \"country\" or \"region\".",
+                ));
+            }
         };
         chart.set_map_level(level);
     }
@@ -2425,65 +2491,26 @@ pub fn add_slicer(
     store: &mut WorkbookStore,
     input: AddSlicerInput,
 ) -> Result<String, anyhow::Error> {
-    let entry = match store.get_mut(&input.workbook_id) {
-        Some(e) => e,
-        None => return Ok(workbook_not_found(store, &input.workbook_id)),
-    };
-    let idx = match find_sheet(&entry.data, &input.sheet_name) {
-        Some(i) => i,
-        None => return Ok(sheet_err(&input.sheet_name)),
-    };
-    // Slicer uses builder pattern (takes ownership)
-    let mut slicer = zavora_xlsx::Slicer::new(&input.pivot_table_name, &input.field_name);
-    if let Some(w) = input.width {
-        slicer = slicer.set_width(w);
+    if store.get_mut(&input.workbook_id).is_none() {
+        return Ok(workbook_not_found(store, &input.workbook_id));
     }
-    if let Some(h) = input.height {
-        slicer = slicer.set_height(h);
-    }
-    let (row, col) = if let Some(ref c) = input.cell {
-        zavora_xlsx::utility::parse_cell_ref(c).map_err(|e| anyhow::anyhow!("{e}"))?
-    } else {
-        (0, 0)
-    };
-    entry
-        .data
-        .worksheet(idx)
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .add_slicer(row, col, &slicer)?;
-    Ok(success_no_data(&format!(
-        "Slicer for '{}' added to '{}'",
-        input.field_name, input.sheet_name
-    )))
+    Ok(unsupported_feature(
+        "Slicers are not supported yet: the server cannot write the parts that make Excel show one",
+        "Filter the pivot table's source data instead, or add the slicer in Excel.",
+    ))
 }
 
 pub fn add_timeline(
     store: &mut WorkbookStore,
     input: AddTimelineInput,
 ) -> Result<String, anyhow::Error> {
-    let entry = match store.get_mut(&input.workbook_id) {
-        Some(e) => e,
-        None => return Ok(workbook_not_found(store, &input.workbook_id)),
-    };
-    let idx = match find_sheet(&entry.data, &input.sheet_name) {
-        Some(i) => i,
-        None => return Ok(sheet_err(&input.sheet_name)),
-    };
-    let timeline = zavora_xlsx::Timeline::new(&input.pivot_table_name, &input.field_name);
-    let (row, col) = if let Some(ref c) = input.cell {
-        zavora_xlsx::utility::parse_cell_ref(c).map_err(|e| anyhow::anyhow!("{e}"))?
-    } else {
-        (0, 0)
-    };
-    entry
-        .data
-        .worksheet(idx)
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .add_timeline(row, col, &timeline)?;
-    Ok(success_no_data(&format!(
-        "Timeline for '{}' added to '{}'",
-        input.field_name, input.sheet_name
-    )))
+    if store.get_mut(&input.workbook_id).is_none() {
+        return Ok(workbook_not_found(store, &input.workbook_id));
+    }
+    Ok(unsupported_feature(
+        "Timelines are not supported yet: the server cannot write the parts that make Excel show one",
+        "Use date_groups on add_pivot_table to group by period, or add the timeline in Excel.",
+    ))
 }
 
 pub fn add_form_control(
@@ -2596,7 +2623,8 @@ pub fn open_workbook_encrypted(
             ));
         }
     };
-    let sheets = crate::engines::zavora::sheet_summaries(&wb);
+    let mut wb = wb;
+    let sheets = crate::engines::zavora::sheet_summaries(&mut wb);
     let entry = WorkbookEntry::new(wb).with_source_path(path);
     let id = store.insert(entry).map_err(|e| anyhow::anyhow!("{}", e))?;
     Ok(success(
@@ -2617,55 +2645,122 @@ pub fn manage_named_ranges(
         Some(e) => e,
         None => return Ok(workbook_not_found(store, &input.workbook_id)),
     };
+    let name = input.name.as_deref().unwrap_or("").trim();
+    let formula = input.formula.as_deref().unwrap_or("");
+    let sheet_count = entry.data.sheet_count();
+    let scope = match input.sheet_index {
+        Some(idx) if idx >= sheet_count => {
+            return Ok(error(
+                ErrorCategory::InvalidInput,
+                &format!(
+                    "sheet_index {idx} does not exist; the workbook has {sheet_count} sheet(s)"
+                ),
+                "Use a 0-based sheet index, or leave it out for a workbook-wide name.",
+            ));
+        }
+        Some(idx) => zavora_xlsx::DefinedNameScope::Sheet(idx),
+        None => zavora_xlsx::DefinedNameScope::Workbook,
+    };
     match input.action.as_str() {
-        "add" => {
-            let name = input.name.as_deref().unwrap_or("");
-            let formula = input.formula.as_deref().unwrap_or("");
-            entry.data.define_name(name, formula);
-            Ok(success_no_data(&format!("Named range '{}' added", name)))
-        }
-        "add_scoped" => {
-            let name = input.name.as_deref().unwrap_or("");
-            let formula = input.formula.as_deref().unwrap_or("");
-            let sheet_idx = input.sheet_index.unwrap_or(0);
-            entry.data.define_name_scoped(name, formula, sheet_idx);
-            Ok(success_no_data(&format!(
-                "Scoped named range '{}' added for sheet {}",
-                name, sheet_idx
-            )))
-        }
-        "update" => {
-            let name = input.name.as_deref().unwrap_or("");
-            let formula = input.formula.as_deref().unwrap_or("");
-            let _ = entry.data.update_named_range(name, formula);
-            Ok(success_no_data(&format!("Named range '{}' updated", name)))
-        }
-        "remove" => {
-            let name = input.name.as_deref().unwrap_or("");
-            let scope = if let Some(idx) = input.sheet_index {
-                zavora_xlsx::DefinedNameScope::Sheet(idx)
+        "add" | "add_scoped" => {
+            let scope = if input.action == "add_scoped" {
+                if input.sheet_index.is_none() {
+                    return Ok(error(
+                        ErrorCategory::InvalidInput,
+                        "add_scoped needs sheet_index",
+                        "Pass the 0-based index of the sheet the name belongs to.",
+                    ));
+                }
+                scope
             } else {
                 zavora_xlsx::DefinedNameScope::Workbook
             };
-            let _ = entry.data.remove_named_range(name, &scope);
-            Ok(success_no_data(&format!("Named range '{}' removed", name)))
+            checked_add_name(&mut entry.data, name, formula, scope)
         }
-        _ => {
-            // "list"
+        "update" => {
+            if let Err(e) = zavora_xlsx::workbook::validate_defined_name(name) {
+                return Ok(error(
+                    ErrorCategory::InvalidInput,
+                    &e.to_string(),
+                    NAME_RULES,
+                ));
+            }
+            match entry.data.update_named_range(name, formula) {
+                Ok(_) => Ok(success_no_data(&format!("Named range '{name}' updated"))),
+                Err(e) => Ok(error(
+                    ErrorCategory::NotFound,
+                    &e.to_string(),
+                    "List the names with action 'list', or add it with action 'add'.",
+                )),
+            }
+        }
+        "remove" => match entry.data.remove_named_range(name, &scope) {
+            Ok(_) => Ok(success_no_data(&format!("Named range '{name}' removed"))),
+            Err(e) => Ok(error(
+                ErrorCategory::NotFound,
+                &e.to_string(),
+                "List the names with action 'list'; a sheet-scoped name also needs its sheet_index.",
+            )),
+        },
+        "list" => {
             let names: Vec<serde_json::Value> = entry
                 .data
                 .defined_names_with_scope()
                 .iter()
                 .map(|dn| {
-                    serde_json::json!({
-                        "name": dn.name,
-                        "formula": dn.formula,
-                        "scope": format!("{:?}", dn.scope),
-                    })
+                    let scope = match dn.scope {
+                        zavora_xlsx::DefinedNameScope::Workbook => serde_json::json!("workbook"),
+                        zavora_xlsx::DefinedNameScope::Sheet(i) => {
+                            serde_json::json!({ "sheet_index": i })
+                        }
+                    };
+                    serde_json::json!({ "name": dn.name, "formula": dn.formula, "scope": scope })
                 })
                 .collect();
             Ok(success("Named ranges listed", names))
         }
+        other => Ok(error(
+            ErrorCategory::InvalidInput,
+            &format!("Unknown action '{other}'"),
+            "Use one of: add, add_scoped, update, remove, list.",
+        )),
+    }
+}
+
+/// The rules a defined name must follow, for error suggestions.
+const NAME_RULES: &str = "Use a name that starts with a letter or underscore, contains only letters, \
+     digits, underscores and periods (no spaces), and does not look like a cell reference such \
+     as A1 or R1C1.";
+
+/// Adds a defined name after checking it, as `manage_named_ranges` and `manage_defined_names`
+/// both do. A leading `=` on the formula is accepted and dropped.
+fn checked_add_name(
+    wb: &mut zavora_xlsx::Workbook,
+    name: &str,
+    formula: &str,
+    scope: zavora_xlsx::DefinedNameScope,
+) -> Result<String, anyhow::Error> {
+    if let Err(e) = zavora_xlsx::workbook::validate_defined_name(name) {
+        return Ok(error(
+            ErrorCategory::InvalidInput,
+            &e.to_string(),
+            NAME_RULES,
+        ));
+    }
+    if formula.trim().trim_start_matches('=').trim().is_empty() {
+        return Ok(error(
+            ErrorCategory::InvalidInput,
+            &format!("The name '{name}' needs a formula"),
+            "Pass the reference or formula it stands for, e.g. Sheet1!$B$2:$B$10 or 0.16.",
+        ));
+    }
+    match wb.add_named_range(name, formula, scope) {
+        Ok(_) => Ok(success_no_data(&format!("Named range '{name}' added"))),
+        Err(e) => Ok(error(
+            ErrorCategory::InvalidInput,
+            &e.to_string(),
+            "Use action 'update' to change an existing name, or choose another name.",
+        )),
     }
 }
 
@@ -2821,36 +2916,19 @@ pub fn add_threaded_comment(
     store: &mut WorkbookStore,
     input: AddThreadedCommentInput,
 ) -> Result<String, anyhow::Error> {
-    let entry = match store.get_mut(&input.workbook_id) {
-        Some(e) => e,
-        None => return Ok(workbook_not_found(store, &input.workbook_id)),
-    };
-    let idx = match find_sheet(&entry.data, &input.sheet_name) {
-        Some(i) => i,
-        None => return Ok(sheet_err(&input.sheet_name)),
-    };
-    let (row, col) =
-        zavora_xlsx::utility::parse_cell_ref(&input.cell).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let mut tc = zavora_xlsx::ThreadedComment::new(&input.author, &input.text);
-    if let Some(ref ts) = input.timestamp {
-        tc = tc.timestamp(ts);
+    if store.get_mut(&input.workbook_id).is_none() {
+        return Ok(workbook_not_found(store, &input.workbook_id));
     }
-    for reply in &input.replies {
-        if let Some(ref ts) = reply.timestamp {
-            tc.add_reply_with_timestamp(&reply.author, &reply.text, ts);
-        } else {
-            tc.add_reply(&reply.author, &reply.text);
-        }
-    }
-    entry
-        .data
-        .worksheet(idx)
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .add_threaded_comment(row, col, tc);
-    Ok(success_no_data(&format!(
-        "Threaded comment added at {}",
-        input.cell
-    )))
+    Ok(unsupported_feature(
+        "Threaded comments are not supported yet: Excel does not show the threads this server can write",
+        "Use manage_comments with action 'add' to attach a note (legacy comment) to the cell; \
+         put the replies in its text.",
+    ))
+}
+
+/// An error for a feature the server lists but cannot write in a form Excel shows.
+fn unsupported_feature(what: &str, instead: &str) -> String {
+    error(ErrorCategory::EngineUnsupported, what, instead)
 }
 
 pub fn protect_sheet_advanced(
@@ -3013,10 +3091,13 @@ pub fn read_cell_format(
             "Cell format read",
             serde_json::json!({
                 "cell": input.cell,
-                "format": format!("{:?}", fmt),
+                "format": super::common::format_to_json(&fmt),
             }),
         )),
-        None => Ok(success_no_data(&format!("No format at {}", input.cell))),
+        None => Ok(success_no_data(&format!(
+            "No format at {} (the cell has the default format)",
+            input.cell
+        ))),
     }
 }
 
