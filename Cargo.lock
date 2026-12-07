@@ -1798,6 +1798,8 @@ dependencies = [
 [[package]]
 name = "zavora-xlsx"
 version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ee47eba7c92e53d293b7ef51945269ebfac50b204e1922c6b77f4c810c5f211"
 dependencies = [
  "atoi_simd",
  "fast-float2",

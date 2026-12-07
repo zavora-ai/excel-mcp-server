@@ -32,10 +32,3 @@ proptest = "1"
 tempfile = "3"
 rmcp = { version = "3.12.1", default-features = false, features = ["client", "transport-child-process"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-
-# DEVELOPMENT ONLY — remove before `cargo publish`.
-#
-# zavora-xlsx 0.2.0 (zip 9, hostile-input hardening) is not on crates.io yet. Publish it first,
-# then delete this section and run `cargo update -p zavora-xlsx`.
-[patch.crates-io]
-zavora-xlsx = { path = "../zavora-xlsx" }
