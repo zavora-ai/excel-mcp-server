@@ -60,7 +60,8 @@ pub fn open_workbook(
             ));
         }
     };
-    let sheets = zavora::sheet_summaries(&wb);
+    let mut wb = wb;
+    let sheets = zavora::sheet_summaries(&mut wb);
     let mode = if input.read_only { "read-only" } else { "edit" };
     let entry = WorkbookEntry::new(wb)
         .read_only(input.read_only)
@@ -93,11 +94,23 @@ pub fn save_workbook(
 pub(crate) fn file_error(store: &WorkbookStore, err: &ExcelMcpError) -> String {
     let suggestion = match (err, store.files()) {
         (ExcelMcpError::PermissionDenied(_), Ok(files)) => format!(
-            "Use a path inside {}. Relative paths resolve against {}.",
+            "Use a path inside {}. Relative paths resolve against {}. To use another directory, \
+             restart the server with --root DIR or EXCEL_MCP_ROOTS naming it.",
             files.describe_roots(),
             files.roots()[0].display()
         ),
+        (ExcelMcpError::PermissionDenied(_), Err(_)) => crate::files::CONFIGURE_ROOTS.to_string(),
         (ExcelMcpError::NotFound(_), _) => "Check the file path and try again.".to_string(),
+        (ExcelMcpError::InvalidInput(m), _) if m.contains("byte limit") => format!(
+            "Use a smaller file, or raise the limit with {} (bytes) when the file is trusted.",
+            crate::files::MAX_FILE_BYTES_ENV
+        ),
+        (ExcelMcpError::InvalidInput(m), _) if m.contains("does not exist; create it first") => {
+            "Create the directory first, or save into an existing directory.".to_string()
+        }
+        (ExcelMcpError::InvalidInput(m), _) if m.contains("must end in") => {
+            "Use a file name ending in .xlsx (or .xlsm, .xltx, .xltm).".to_string()
+        }
         _ => "Correct the path and try again.".to_string(),
     };
     error_from(err, &suggestion)
@@ -159,7 +172,7 @@ pub(crate) fn save_to(
             "Save it with a .xlsm (or .xltm) extension to keep the macros.",
         ));
     }
-    let _ = entry.data.recalculate();
+    let report = entry.data.recalculate_report();
     let bytes = match entry.data.save_to_buffer_with_content_type(content_type) {
         Ok(bytes) => bytes,
         Err(e) => {
@@ -178,14 +191,59 @@ pub(crate) fn save_to(
         ));
     }
     entry.source_path = Some(target.path.clone());
+    let mut message = format!("Workbook saved to {}", target.path.display());
+    if let Some(note) = recalc_note(&report) {
+        message.push_str(". ");
+        message.push_str(&note);
+    }
     Ok(success(
-        &format!("Workbook saved to {}", target.path.display()),
+        &message,
         serde_json::json!({
             "file_path": target.path.display().to_string(),
             "bytes": bytes.len(),
             "replaced_existing": target.exists,
+            "formulas": recalc_json(&report),
         }),
     ))
+}
+
+/// Most uncomputed formulas listed by name in a response; the count covers the rest.
+const MAX_LISTED_FORMULAS: usize = 50;
+
+/// The recalculation outcome as reported to the caller: how many formulas have a computed
+/// value, and which do not and why.
+pub(crate) fn recalc_json(report: &zavora_xlsx::RecalcReport) -> serde_json::Value {
+    let listed: Vec<serde_json::Value> = report
+        .not_computed
+        .iter()
+        .take(MAX_LISTED_FORMULAS)
+        .map(|n| serde_json::json!({ "cell": format!("{}!{}", n.sheet, n.cell), "reason": n.reason }))
+        .collect();
+    serde_json::json!({
+        "computed": report.computed,
+        "not_computed_count": report.not_computed.len(),
+        "not_computed": listed,
+        "circular_references": report.circular,
+    })
+}
+
+/// A sentence for the response message when some formulas have no computed value.
+pub(crate) fn recalc_note(report: &zavora_xlsx::RecalcReport) -> Option<String> {
+    if report.is_complete() {
+        return None;
+    }
+    let mut note = format!(
+        "{} formula cell(s) have no computed value in the file (see data.formulas.not_computed); \
+         Excel calculates them when it opens the workbook",
+        report.not_computed.len()
+    );
+    if !report.circular.is_empty() {
+        note.push_str(&format!(
+            ". Circular reference involving {}: fix it or Excel will warn on open",
+            report.circular.join(", ")
+        ));
+    }
+    Some(note)
 }
 
 pub fn close_workbook(

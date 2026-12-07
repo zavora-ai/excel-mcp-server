@@ -8,11 +8,11 @@ pub fn list_sheets(
     store: &mut WorkbookStore,
     input: ListSheetsInput,
 ) -> Result<String, anyhow::Error> {
-    let entry = match store.get(&input.workbook_id) {
+    let entry = match store.get_mut(&input.workbook_id) {
         Some(e) => e,
         None => return Ok(workbook_not_found(store, &input.workbook_id)),
     };
-    let sheets = zavora::sheet_summaries(&entry.data);
+    let sheets = zavora::sheet_summaries(&mut entry.data);
     Ok(success("Sheets listed", sheets))
 }
 
@@ -75,9 +75,18 @@ pub fn describe_workbook(
         .collect();
     let mut sheets = Vec::new();
     for (i, name) in names.iter().enumerate() {
+        // `worksheet` (not `worksheet_ref`) loads a sheet of an opened file on first use;
+        // without it a freshly opened workbook described itself as empty.
+        let sample_area = entry
+            .data
+            .worksheet(i)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .used_range()
+            .map(|(r1, c1, r2, c2)| (r1, c1, (r1 + 4).min(r2), c2));
+        zavora::compute_for_read(&mut entry.data, i, sample_area);
         let ws = entry
             .data
-            .worksheet_ref(i)
+            .worksheet(i)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let (dims, rc, cc, samples) = match ws.used_range() {
             Some((r1, c1, r2, c2)) => {

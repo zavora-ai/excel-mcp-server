@@ -362,3 +362,498 @@ async fn handles_persist_across_requests_on_the_2026_lifecycle() {
 
     client.cancel().await.unwrap();
 }
+
+// ── Regressions from the practical test against Microsoft Excel ──
+
+/// The text of one part of a saved package.
+fn part(path: &Path, name: &str) -> String {
+    use std::io::Read;
+    let file = std::fs::File::open(path).unwrap();
+    let mut zip = zip::ZipArchive::new(file).unwrap();
+    let mut entry = zip
+        .by_name(name)
+        .unwrap_or_else(|_| panic!("no part {name}"));
+    let mut text = String::new();
+    entry.read_to_string(&mut text).unwrap();
+    text
+}
+
+/// The names of every part of a saved package.
+fn part_names(path: &Path) -> Vec<String> {
+    let file = std::fs::File::open(path).unwrap();
+    let zip = zip::ZipArchive::new(file).unwrap();
+    zip.file_names().map(|n| n.unwrap().into_owned()).collect()
+}
+
+async fn new_workbook(client: &Client) -> String {
+    let created = call(client, "create_workbook", json!({})).await;
+    ok(&created)["data"]["workbook_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn files_excel_repaired_are_written_validly() {
+    let root = tempfile::tempdir().unwrap();
+    let client = connect(root.path(), ClientLifecycleMode::Initialize).await;
+    let id = new_workbook(&client).await;
+    let grid = json!([["Cat", "Val"], ["A", 5], ["B", 3]]);
+    ok(&call(
+        &client,
+        "write_grid",
+        json!({ "workbook_id": id, "sheet_name": "Sheet1", "start_cell": "A1", "rows": grid }),
+    )
+    .await);
+
+    // E-1: a data bar's x14 rule declares its namespace.
+    ok(&call(
+        &client,
+        "add_conditional_format",
+        json!({
+            "workbook_id": id, "sheet_name": "Sheet1", "range": "B2:B5",
+            "rule": { "type": "data_bar", "color": "#63BE7B" }
+        }),
+    )
+    .await);
+    // E-2: a chart sheet next to a chart on a later worksheet.
+    ok(&call(
+        &client,
+        "add_sheet",
+        json!({ "workbook_id": id, "sheet_name": "Charts" }),
+    )
+    .await);
+    let series = json!([{ "values": "Sheet1!$B$2:$B$3", "categories": "Sheet1!$A$2:$A$3",
+        "gradient": [{ "color": "#4472C4", "position": 0 }, { "color": "#A9C4EB", "position": 100 }] }]);
+    ok(&call(&client, "add_chart", json!({ "workbook_id": id, "sheet_name": "Charts", "chart_type": "column", "series": series })).await);
+    ok(&call(
+        &client,
+        "add_chart_sheet",
+        json!({ "workbook_id": id, "sheet_name": "CS", "chart_type": "pie", "series": series }),
+    )
+    .await);
+    // E-5: a histogram is a binned column series.
+    ok(&call(
+        &client,
+        "add_histogram_chart",
+        json!({
+            "workbook_id": id, "sheet_name": "Sheet1", "cell": "E1", "bin_count": 3,
+            "points": [{ "category": "x", "value": 1 }, { "category": "x", "value": 4 }]
+        }),
+    )
+    .await);
+    // E-4: a name given with '=' is stored without it.
+    ok(&call(
+        &client,
+        "manage_named_ranges",
+        json!({
+            "workbook_id": id, "action": "add", "name": "Vals", "formula": "=Sheet1!$B$2:$B$3"
+        }),
+    )
+    .await);
+    // The protected range keeps its range and title apart.
+    ok(&call(
+        &client,
+        "protect",
+        json!({
+            "workbook_id": id, "target": "unprotect_range", "sheet_name": "Sheet1",
+            "range": "B2:B3", "range_title": "Inputs", "password": "pw"
+        }),
+    )
+    .await);
+    ok(&call(&client, "ignore_error", json!({
+        "workbook_id": id, "sheet_name": "Sheet1", "range": "A1:A3", "error_type": "number_stored_as_text"
+    })).await);
+    ok(&call(
+        &client,
+        "save_workbook",
+        json!({ "workbook_id": id, "file_path": "fixed.xlsx" }),
+    )
+    .await);
+
+    let file = root.path().join("fixed.xlsx");
+    let sheet = part(&file, "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains("<x14:dataBar"), "{sheet}");
+    assert!(
+        sheet.contains(
+            "xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\""
+        )
+    );
+    assert!(
+        sheet.contains("<protectedRange sqref=\"B2:B3\" name=\"Inputs\""),
+        "{sheet}"
+    );
+    assert!(sheet.contains("numberStoredAsText=\"1\""), "{sheet}");
+    let names = part_names(&file);
+    let drawings: Vec<&String> = names
+        .iter()
+        .filter(|n| n.starts_with("xl/drawings/drawing"))
+        .collect();
+    let unique: std::collections::BTreeSet<&&String> = drawings.iter().collect();
+    assert_eq!(drawings.len(), unique.len());
+    assert!(
+        part(&file, "xl/workbook.xml")
+            .contains("<definedName name=\"Vals\">Sheet1!$B$2:$B$3</definedName>")
+    );
+    let chartex = part(&file, "xl/charts/chartEx1.xml");
+    assert!(
+        chartex.contains("layoutId=\"clusteredColumn\"")
+            && chartex.contains("<cx:binCount val=\"3\"/>")
+    );
+    assert!(part(&file, "xl/charts/chart1.xml").contains("<a:gs pos=\"100000\">"));
+
+    // Names Excel would refuse are refused here, with the rule.
+    for bad in ["A1", "Two words", ""] {
+        let refused = call(
+            &client,
+            "manage_named_ranges",
+            json!({
+                "workbook_id": id, "action": "add", "name": bad, "formula": "Sheet1!$A$1"
+            }),
+        )
+        .await;
+        assert_eq!(failed(&refused)["data"]["category"], "invalid_input");
+    }
+    let duplicate = call(
+        &client,
+        "manage_defined_names",
+        json!({
+            "workbook_id": id, "action": "add", "name": "vals", "formula": "1"
+        }),
+    )
+    .await;
+    failed(&duplicate);
+
+    // Features the server cannot write in a form Excel shows are refused.
+    for (tool, args) in [
+        (
+            "add_slicer",
+            json!({ "pivot_table_name": "P", "field_name": "F" }),
+        ),
+        (
+            "add_timeline",
+            json!({ "pivot_table_name": "P", "field_name": "F" }),
+        ),
+        (
+            "add_threaded_comment",
+            json!({ "cell": "A1", "author": "a", "text": "t" }),
+        ),
+    ] {
+        let mut args = args;
+        args["workbook_id"] = json!(id);
+        args["sheet_name"] = json!("Sheet1");
+        let refused = call(&client, tool, args).await;
+        assert_eq!(
+            failed(&refused)["data"]["category"],
+            "engine_unsupported",
+            "{tool}"
+        );
+    }
+
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn formulas_are_computed_or_reported_as_not_computed() {
+    let root = tempfile::tempdir().unwrap();
+    let client = connect(root.path(), ClientLifecycleMode::Initialize).await;
+    let id = new_workbook(&client).await;
+    ok(&call(
+        &client,
+        "write_grid",
+        json!({ "workbook_id": id, "sheet_name": "Sheet1", "start_cell": "A1",
+        "rows": [["Cat", "Amt"], ["x", 10], ["y", 20], ["x", 30], ["Total", "=SUM(B2:B4)"]] }),
+    )
+    .await);
+    ok(&call(&client, "manage_named_ranges", json!({ "workbook_id": id, "action": "add", "name": "Amts", "formula": "=Sheet1!$B$2:$B$4" })).await);
+    ok(&call(
+        &client,
+        "add_sheet",
+        json!({ "workbook_id": id, "sheet_name": "Summary" }),
+    )
+    .await);
+    ok(&call(
+        &client,
+        "write_grid",
+        json!({ "workbook_id": id, "sheet_name": "Summary", "start_cell": "A1", "rows": [
+        ["x", "=SUMIF(Sheet1!A2:A4, A1, Sheet1!B2:B4)"],
+        ["y", "=SUMIF(Sheet1!A2:A4, A2, Sheet1!B2:B4)"],
+        ["first", "=Sheet1!B2"],
+        ["named", "=SUM(Amts)"],
+        ["other", "=SUMPRODUCT(Sheet1!B2:B4)"]
+    ] }),
+    )
+    .await);
+
+    // Before any save, reads compute what they can, and say why a value is missing.
+    let read = call(
+        &client,
+        "read_cell",
+        json!({ "workbook_id": id, "sheet_name": "Summary", "cell": "B1" }),
+    )
+    .await;
+    assert_eq!(ok(&read)["data"]["value"]["cached"], json!(40.0));
+    let read = call(
+        &client,
+        "read_cell",
+        json!({ "workbook_id": id, "sheet_name": "Summary", "cell": "B5" }),
+    )
+    .await;
+    let message = ok(&read)["message"].as_str().unwrap().to_string();
+    assert!(message.contains("SUMPRODUCT is not computed"), "{message}");
+
+    let saved = call(
+        &client,
+        "save_workbook",
+        json!({ "workbook_id": id, "file_path": "budget.xlsx" }),
+    )
+    .await;
+    let formulas = &ok(&saved)["data"]["formulas"];
+    assert_eq!(formulas["computed"], json!(5));
+    assert_eq!(formulas["not_computed"][0]["cell"], "Summary!B5");
+    assert!(
+        ok(&saved)["message"]
+            .as_str()
+            .unwrap()
+            .contains("no computed value")
+    );
+    ok(&call(&client, "close_workbook", json!({ "workbook_id": id })).await);
+
+    let opened = call(
+        &client,
+        "open_workbook",
+        json!({ "file_path": "budget.xlsx" }),
+    )
+    .await;
+    let id = ok(&opened)["data"]["workbook_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // E-6: a freshly opened workbook describes its data.
+    let described = call(&client, "describe_workbook", json!({ "workbook_id": id })).await;
+    assert_eq!(ok(&described)["data"]["sheets"][0]["dimensions"], "A1:B5");
+    for (sheet, cell, expected) in [
+        ("Sheet1", "B5", 60.0),
+        ("Summary", "B1", 40.0),
+        ("Summary", "B2", 20.0),
+        ("Summary", "B3", 10.0),
+        ("Summary", "B4", 60.0),
+    ] {
+        let read = call(
+            &client,
+            "read_cell",
+            json!({ "workbook_id": id, "sheet_name": sheet, "cell": cell }),
+        )
+        .await;
+        assert_eq!(
+            ok(&read)["data"]["value"]["cached"],
+            json!(expected),
+            "{sheet}!{cell}"
+        );
+    }
+    let unknown = call(
+        &client,
+        "read_cell",
+        json!({ "workbook_id": id, "sheet_name": "Summary", "cell": "B5" }),
+    )
+    .await;
+    let envelope = ok(&unknown);
+    assert_eq!(envelope["data"]["value"]["computed"], json!(false));
+    assert!(
+        envelope["message"]
+            .as_str()
+            .unwrap()
+            .contains("no computed value"),
+        "{envelope}"
+    );
+    let csv = call(
+        &client,
+        "sheet_to_csv",
+        json!({ "workbook_id": id, "sheet_name": "Summary" }),
+    )
+    .await;
+    let envelope = ok(&csv);
+    assert_eq!(envelope["data"]["not_computed"], json!(["B5"]));
+    assert!(
+        envelope["data"]["csv"]
+            .as_str()
+            .unwrap()
+            .starts_with("x,40\r\ny,20\r\n")
+    );
+
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn read_only_workbooks_refuse_edits_but_allow_reads() {
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path());
+    let client = connect(root.path(), ClientLifecycleMode::Initialize).await;
+    let opened = call(
+        &client,
+        "open_workbook",
+        json!({ "file_path": "input.xlsx", "read_only": true }),
+    )
+    .await;
+    let id = ok(&opened)["data"]["workbook_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let write = call(&client, "write_cells", json!({ "workbook_id": id, "sheet_name": "Data", "cells": [{ "cell": "A1", "value": "x" }] })).await;
+    assert_eq!(failed(&write)["data"]["category"], "engine_unsupported");
+    ok(&call(
+        &client,
+        "manage_named_ranges",
+        json!({ "workbook_id": id, "action": "list" }),
+    )
+    .await);
+    ok(&call(
+        &client,
+        "read_cell",
+        json!({ "workbook_id": id, "sheet_name": "Data", "cell": "A1" }),
+    )
+    .await);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn single_cell_ranges_and_formats_set_this_session_read_back() {
+    let root = tempfile::tempdir().unwrap();
+    let client = connect(root.path(), ClientLifecycleMode::Initialize).await;
+    let id = new_workbook(&client).await;
+    ok(&call(&client, "set_cell_format", json!({ "workbook_id": id, "sheet_name": "Sheet1", "range": "A1:B1", "bold": true, "background_color": "#4472C4" })).await);
+    let format = call(
+        &client,
+        "read_cell_format",
+        json!({ "workbook_id": id, "sheet_name": "Sheet1", "cell": "A1" }),
+    )
+    .await;
+    assert_eq!(
+        ok(&format)["data"]["format"],
+        json!({ "bold": true, "background_color": "#4472C4" })
+    );
+    ok(&call(&client, "copy_format", json!({ "workbook_id": id, "sheet_name": "Sheet1", "source_range": "A1", "target_ranges": ["D1"] })).await);
+    ok(&call(
+        &client,
+        "save_workbook",
+        json!({ "workbook_id": id, "file_path": "formats.xlsx" }),
+    )
+    .await);
+    let format = call(
+        &client,
+        "read_cell_format",
+        json!({ "workbook_id": id, "sheet_name": "Sheet1", "cell": "A1" }),
+    )
+    .await;
+    assert_eq!(ok(&format)["data"]["format"]["bold"], json!(true));
+
+    // Writing into the formatted cells of the saved file keeps their format.
+    let opened = call(
+        &client,
+        "open_workbook",
+        json!({ "file_path": "formats.xlsx" }),
+    )
+    .await;
+    let reopened = ok(&opened)["data"]["workbook_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    ok(&call(&client, "write_cells", json!({ "workbook_id": reopened, "sheet_name": "Sheet1", "cells": [{ "cell": "A1", "value": 42 }, { "cell": "D1", "value": "copied" }] })).await);
+    ok(&call(
+        &client,
+        "save_workbook",
+        json!({ "workbook_id": reopened, "file_path": "formats-edited.xlsx" }),
+    )
+    .await);
+    let opened = call(
+        &client,
+        "open_workbook",
+        json!({ "file_path": "formats-edited.xlsx" }),
+    )
+    .await;
+    let edited = ok(&opened)["data"]["workbook_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for cell in ["A1", "B1", "D1"] {
+        let format = call(
+            &client,
+            "read_cell_format",
+            json!({ "workbook_id": edited, "sheet_name": "Sheet1", "cell": cell }),
+        )
+        .await;
+        assert_eq!(
+            ok(&format)["data"]["format"],
+            json!({ "bold": true, "background_color": "#4472C4" }),
+            "{cell}"
+        );
+    }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn no_tool_schema_uses_a_bare_true_for_items() {
+    fn walk(value: &Value, path: &str, found: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (k, v) in map {
+                    if k == "items" && v.is_boolean() {
+                        found.push(path.to_string());
+                    }
+                    walk(v, &format!("{path}/{k}"), found);
+                }
+            }
+            Value::Array(items) => {
+                for (i, v) in items.iter().enumerate() {
+                    walk(v, &format!("{path}/{i}"), found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let client = connect(root.path(), ClientLifecycleMode::Initialize).await;
+    let tools = client.list_tools(Default::default()).await.unwrap().tools;
+    let mut found = Vec::new();
+    for tool in &tools {
+        walk(
+            &Value::Object((*tool.input_schema).clone()),
+            tool.name.as_ref(),
+            &mut found,
+        );
+    }
+    assert!(found.is_empty(), "boolean items in: {found:?}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn started_from_the_file_system_root_without_a_root_no_file_is_allowed() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_excel-mcp-server"));
+    command.current_dir("/").env_remove("EXCEL_MCP_ROOTS");
+    let transport = TokioChildProcess::new(command).expect("spawn excel MCP server");
+    let client: Client = tokio::time::timeout(
+        Duration::from_secs(10),
+        ().serve_with_lifecycle(transport, ClientLifecycleMode::Initialize),
+    )
+    .await
+    .expect("handshake timed out")
+    .expect("handshake failed");
+
+    let tmp = tempfile::tempdir().unwrap();
+    fixture(tmp.path());
+    let path = tmp.path().join("input.xlsx").display().to_string();
+    let refused = call(&client, "open_workbook", json!({ "file_path": path })).await;
+    let envelope = failed(&refused);
+    assert_eq!(envelope["data"]["category"], "permission_denied");
+    let text = envelope.to_string();
+    assert!(
+        text.contains("--root") && text.contains("EXCEL_MCP_ROOTS"),
+        "{text}"
+    );
+    // Workbooks in memory still work.
+    let id = new_workbook(&client).await;
+    let save = call(&client, "save_workbook", json!({ "workbook_id": id, "file_path": tmp.path().join("out.xlsx").display().to_string() })).await;
+    assert_eq!(failed(&save)["data"]["category"], "permission_denied");
+    assert!(!tmp.path().join("out.xlsx").exists());
+    client.cancel().await.unwrap();
+}

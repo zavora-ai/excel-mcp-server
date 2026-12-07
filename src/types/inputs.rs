@@ -1,6 +1,46 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+/// What one cell value may be in the write tools: text (a leading '=' makes a formula; an ISO
+/// date becomes a date), a number, a boolean, or null for a cell left empty.
+fn cell_value_schema() -> serde_json::Value {
+    serde_json::json!({
+        "description": "A cell value: text (a leading '=' makes it a formula; an ISO 8601 date \
+            becomes a date), a number, a boolean, or null to leave the cell empty",
+        "type": ["string", "number", "boolean", "null"]
+    })
+}
+
+/// Schema of a list of cell values, with real item schemas (strict validators refuse
+/// `items: true`).
+fn cell_values_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::Schema::try_from(serde_json::json!({
+        "type": "array",
+        "items": cell_value_schema()
+    }))
+    .unwrap_or_default()
+}
+
+/// Schema of a grid of cell values: rows of cells.
+fn cell_grid_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::Schema::try_from(serde_json::json!({
+        "type": "array",
+        "description": "Rows, top to bottom; each row lists its cells left to right",
+        "items": { "type": "array", "items": cell_value_schema() }
+    }))
+    .unwrap_or_default()
+}
+
+/// Schema of records written as rows: each object's keys are column headers.
+fn json_rows_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::Schema::try_from(serde_json::json!({
+        "type": "array",
+        "description": "Objects whose keys become column headers and whose values become cells",
+        "items": { "type": "object", "additionalProperties": cell_value_schema() }
+    }))
+    .unwrap_or_default()
+}
+
 use super::enums::*;
 
 // ── Serde default helpers ──────────────────────────────────────────
@@ -127,6 +167,7 @@ pub struct WriteRowInput {
     /// Starting cell reference (values fill rightward)
     pub start_cell: String,
     /// Values to write in consecutive columns
+    #[schemars(schema_with = "cell_values_schema")]
     pub values: Vec<serde_json::Value>,
 }
 
@@ -141,6 +182,7 @@ pub struct WriteColumnInput {
     /// Starting cell reference (values fill downward)
     pub start_cell: String,
     /// Values to write in consecutive rows
+    #[schemars(schema_with = "cell_values_schema")]
     pub values: Vec<serde_json::Value>,
 }
 
@@ -1642,7 +1684,8 @@ pub struct AddMapChartInput {
     #[serde(default)]
     pub series_name: Option<String>,
     pub points: Vec<FunnelPoint>,
-    /// Map level: "world", "continent", "country", "state"
+    /// Map level: "country" (default; shows the countries listed) or "region" (shows only
+    /// the regions that have data)
     #[serde(default)]
     pub map_level: Option<String>,
     #[serde(default = "default_chart_width")]
@@ -1899,7 +1942,9 @@ pub struct ChartSeriesEnhanced {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct GradientStopInput {
+    /// Hex color, e.g. "#4472C4"
     pub color: String,
+    /// Where the stop sits along the fill, in percent: 0 (start) to 100 (end)
     pub position: f64,
 }
 
@@ -2127,6 +2172,7 @@ pub struct WriteJsonRowsInput {
     #[serde(default = "default_true")]
     pub write_headers: bool,
     /// Array of objects — keys become headers, values become cells
+    #[schemars(schema_with = "json_rows_schema")]
     pub rows: Vec<serde_json::Value>,
 }
 
@@ -2159,7 +2205,8 @@ pub struct FormatOperation {
     pub horizontal_alignment: Option<HorizontalAlignment>,
     #[serde(default)]
     pub vertical_alignment: Option<VerticalAlignment>,
-    /// Border style enum or preset name ("bottom_thick", "box", "top_bottom", etc.)
+    /// Border drawn on every side of each cell in the range: thin, medium, thick, dashed,
+    /// dotted, double, or none
     #[serde(default)]
     pub border_style: Option<BorderStyle>,
 }
@@ -2268,6 +2315,7 @@ pub struct WriteGridInput {
     pub workbook_id: String,
     pub sheet_name: String,
     pub start_cell: String,
+    #[schemars(schema_with = "cell_grid_schema")]
     pub rows: Vec<Vec<serde_json::Value>>,
 }
 

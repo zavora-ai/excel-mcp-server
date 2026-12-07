@@ -47,6 +47,13 @@ pub fn read_sheet(
     let page_size = 100u32;
     let start = r1 + offset;
     let end = (start + page_size - 1).min(r2);
+    if start <= end {
+        zavora::compute_for_read(&mut entry.data, idx, Some((start, c1, end, c2)));
+    }
+    let ws = entry
+        .data
+        .worksheet(idx)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut rows = Vec::new();
     for r in start..=end {
         let mut row = Vec::new();
@@ -87,18 +94,41 @@ pub fn read_cell(store: &mut WorkbookStore, input: ReadCellInput) -> Result<Stri
     };
     let (row, col) =
         zavora_xlsx::utility::parse_cell_ref(&input.cell).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let report = zavora::compute_for_read(&mut entry.data, idx, Some((row, col, row, col)));
     let ws = entry
         .data
         .worksheet(idx)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let val = ws.read_cell(row, col);
-    let formula = if let zavora_xlsx::CellValue::Formula { ref formula, .. } = val {
+    let mut message = "Cell read".to_string();
+    let formula = if let zavora_xlsx::CellValue::Formula {
+        ref formula,
+        ref cached_value,
+    } = val
+    {
+        if cached_value.is_empty() {
+            let sheet = ws.name().to_string();
+            let cell = zavora_xlsx::utility::to_a1(row, col);
+            let reason = report
+                .as_ref()
+                .and_then(|r| {
+                    r.not_computed
+                        .iter()
+                        .find(|n| n.sheet == sheet && n.cell == cell)
+                })
+                .map(|n| n.reason.clone())
+                .unwrap_or_else(|| "the file holds no value for it".to_string());
+            message = format!(
+                "Cell read; its formula has no computed value ({reason}). Excel calculates it \
+                 when it opens the saved file"
+            );
+        }
         Some(formula.clone())
     } else {
         None
     };
     Ok(success(
-        "Cell read",
+        &message,
         CellData {
             cell: input.cell,
             value: zavora::cell_to_json(&val),
@@ -198,6 +228,25 @@ pub fn sheet_to_csv(
         .data
         .worksheet(idx)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let used = ws.used_range();
+    zavora::compute_for_read(&mut entry.data, idx, used);
+    let ws = entry
+        .data
+        .worksheet(idx)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    // Formula cells without a computed value are empty in the CSV and listed here, so an
+    // empty field is not mistaken for a result.
+    let mut not_computed = Vec::new();
+    if let Some((r1, c1, r2, c2)) = used {
+        for r in r1..=r2 {
+            for c in c1..=c2 {
+                if matches!(ws.read_cell(r, c), zavora_xlsx::CellValue::Formula { ref cached_value, .. } if cached_value.is_empty())
+                {
+                    not_computed.push(zavora_xlsx::utility::to_a1(r, c));
+                }
+            }
+        }
+    }
     let delim = input.delimiter.as_bytes().first().copied().unwrap_or(b',');
     let mut buf = Vec::new();
     ws.to_csv(&mut buf, delim)
@@ -216,7 +265,7 @@ pub fn sheet_to_csv(
     }
     let csv = String::from_utf8_lossy(&buf).into_owned();
     let rows = csv.lines().count() as u32;
-    let message = if truncated {
+    let mut message = if truncated {
         format!(
             "CSV truncated to the first {rows} of {total_rows} rows ({MAX_CSV_BYTES} byte limit); \
              use read_sheet with a range to page through the rest"
@@ -224,12 +273,20 @@ pub fn sheet_to_csv(
     } else {
         "CSV exported".to_string()
     };
+    if !not_computed.is_empty() {
+        message.push_str(&format!(
+            ". {} formula cell(s) have no computed value and are empty in the CSV: {}",
+            not_computed.len(),
+            not_computed.join(", ")
+        ));
+    }
     Ok(success(
         &message,
         CsvExportData {
             csv,
             total_rows,
             truncated,
+            not_computed,
         },
     ))
 }

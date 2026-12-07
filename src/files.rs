@@ -12,6 +12,11 @@ use crate::error::ExcelMcpError;
 /// Environment variable naming the root directories, separated like `PATH`.
 pub const ROOTS_ENV: &str = "EXCEL_MCP_ROOTS";
 
+/// How to name the directories the server may use, for messages that refuse a path.
+pub const CONFIGURE_ROOTS: &str = "Name the directories the server may use with --root DIR \
+     (repeatable) or the EXCEL_MCP_ROOTS environment variable (a PATH-style list), then restart \
+     the server.";
+
 /// Environment variable overriding the largest file the server reads, in bytes.
 pub const MAX_FILE_BYTES_ENV: &str = "EXCEL_MCP_MAX_FILE_BYTES";
 
@@ -90,16 +95,36 @@ impl FileAccess {
     /// Reads the configuration from the environment.
     ///
     /// Roots come from [`ROOTS_ENV`] (a `PATH`-style list); without it, the current working
-    /// directory is the only root. [`MAX_FILE_BYTES_ENV`] overrides the file-size limit.
+    /// directory is the only root — unless that is the file-system root, which a client
+    /// launching the server from `/` would otherwise expose whole. [`MAX_FILE_BYTES_ENV`]
+    /// overrides the file-size limit.
     ///
     /// # Errors
     ///
-    /// Returns [`ExcelMcpError::InvalidInput`] when a configured root is not a directory or the
-    /// size limit is not a positive integer.
+    /// - [`ExcelMcpError::PermissionDenied`] when no root is configured and the working
+    ///   directory is the file-system root (or unknown).
+    /// - [`ExcelMcpError::InvalidInput`] when a configured root is not a directory or the size
+    ///   limit is not a positive integer.
     pub fn from_env() -> Result<Self, ExcelMcpError> {
         let roots: Vec<PathBuf> = match std::env::var_os(ROOTS_ENV) {
-            Some(value) if !value.is_empty() => std::env::split_paths(&value).collect(),
-            _ => vec![std::env::current_dir()?],
+            Some(value) if !value.is_empty() => std::env::split_paths(&value)
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect(),
+            _ => {
+                let cwd = std::env::current_dir().map_err(|e| {
+                    ExcelMcpError::PermissionDenied(format!(
+                        "no directory is allowed: the working directory is unknown ({e}). {CONFIGURE_ROOTS}"
+                    ))
+                })?;
+                if cwd.parent().is_none() {
+                    return Err(ExcelMcpError::PermissionDenied(format!(
+                        "no directory is allowed: the server was started from the file-system \
+                         root ({}) and no root directory is configured. {CONFIGURE_ROOTS}",
+                        cwd.display()
+                    )));
+                }
+                vec![cwd]
+            }
         };
         Self::new(roots)?.with_limits_from_env()
     }

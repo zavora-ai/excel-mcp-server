@@ -227,6 +227,17 @@ async fn a_configured_bearer_token_is_required() {
     .await;
     assert_eq!(status, 200);
     assert!(message.unwrap()["result"]["tools"].is_array());
+    // The scheme is case-insensitive (RFC 9110).
+    let (status, _) = post(
+        &server,
+        4,
+        "tools/list",
+        None,
+        json!({}),
+        &[("Authorization", "bearer s3cret-token")],
+    )
+    .await;
+    assert_eq!(status, 200);
 }
 
 #[tokio::test]

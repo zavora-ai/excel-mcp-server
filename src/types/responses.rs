@@ -155,6 +155,9 @@ pub struct CsvExportData {
     pub csv: String,
     pub total_rows: u32,
     pub truncated: bool,
+    /// Formula cells with no computed value; they are empty fields in `csv`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_computed: Vec<String>,
 }
 
 /// Continuation token for paginated read_sheet responses.

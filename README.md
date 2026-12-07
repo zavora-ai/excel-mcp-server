@@ -18,7 +18,10 @@ This compiles and installs the binary to `~/.cargo/bin/excel-mcp-server`.
 
 The server reads and writes files only inside its **root directories**. Name them with
 `--root` (repeatable) or `EXCEL_MCP_ROOTS`; without either, the working directory the client
-starts the server in is the only root. See [File Access](#file-access).
+starts the server in is the only root — unless that is `/` (Claude Desktop starts servers
+there), in which case no directory is allowed and every file tool refuses until a root is
+named. A host that embeds or spawns the server without arguments sets `EXCEL_MCP_ROOTS` in the
+server's environment. See [File Access](#file-access).
 
 ### Claude Desktop
 
@@ -96,7 +99,7 @@ request resolves in later requests — including `2026-07-28` requests, which ca
 
 | Rule | Behaviour |
 |---|---|
-| Roots | `--root DIR` (repeatable), else `EXCEL_MCP_ROOTS` (a `PATH`-style list), else the working directory. The server refuses to start if a root is not an existing directory. |
+| Roots | `--root DIR` (repeatable), else `EXCEL_MCP_ROOTS` (a `PATH`-style list), else the working directory. Started from `/` with neither, no directory is allowed: file tools return `permission_denied` naming `--root` and `EXCEL_MCP_ROOTS`, and in-memory workbooks still work. A configured root that is not an existing directory disables file access the same way, with the reason. |
 | Containment | A path is accepted only when its canonical form — `..` collapsed, symbolic links followed — is inside a root. A symlink inside a root that points outside is refused. Missing paths outside the roots are reported as refused, not missing. |
 | Relative paths | Resolve against the first root, not the server's working directory. |
 | File size | Workbooks and images larger than `EXCEL_MCP_MAX_FILE_BYTES` (default 100 MiB) are refused. zavora-xlsx further caps decompression at 200 MiB per part and 1 GiB per workbook. |
@@ -104,23 +107,22 @@ request resolves in later requests — including `2026-07-28` requests, which ca
 | Overwrite | An existing file is replaced only with `overwrite: true`, except the file the workbook was opened from or last saved to. |
 | Atomic writes | Saves go to a temporary file in the same directory and are renamed into place, so a failed save leaves the old file intact. |
 | Macros | VBA projects are carried through unchanged and never run. A workbook holding one cannot be saved as `.xlsx`/`.xltx`; save it as `.xlsm`/`.xltm`. |
-| Formulas | Evaluated by zavora-xlsx's built-in engine on save; no function performs I/O. |
+| Formulas | Evaluated by zavora-xlsx's built-in engine on save and before reads; no function performs I/O. See [Formula results](#formula-results). |
 
 ## Features
 
 - **Create, open, edit, and save** xlsx files through natural language
 - **Read and analyze** spreadsheets with pagination, search, and CSV export
 - **Full formatting** — bold, italic, colors, borders, number formats, alignment, merge
-- **14 chart types** — bar, column, line, pie, scatter, area, doughnut, waterfall, funnel, treemap, sunburst, histogram, box & whisker, map
+- **14 chart types** — bar, column, line, pie, scatter, area, doughnut, waterfall, funnel, treemap, sunburst, histogram (with Pareto), box & whisker, map (Excel draws the map regions from its online map service)
 - **Chart enhancements** — data tables, 3D views, error bars, axis formatting/bounds/log scale, drop lines, high-low lines, gradients, bubble sizes, alt text, preset styles
 - **Pivot tables** — calculated fields, date/range grouping, subtotals, grand totals, value formats, row stripes, layout options
-- **Slicers and timelines** — interactive pivot table filters
-- **Form controls** — buttons, checkboxes, dropdowns, spinners
+- **Form controls** — legacy buttons, checkboxes, dropdowns, spinners, option buttons, scroll bars, group boxes and labels
 - **Conditional formatting** — cell value rules, 2/3-color scales, data bars, icon sets
 - **Data validation** — dropdowns, number/date ranges, text length, custom formulas
 - **Tables, sparklines, images, shapes** — full Excel feature coverage
-- **Threaded comments** — modern conversation-style comments with replies and timestamps
-- **Formula recalculation** — 58-function engine with dependency graph, evaluated before every save
+- **Notes** — legacy comments with author
+- **Formula recalculation** — 54-function engine with cross-sheet references, defined names and a dependency graph; formulas it cannot compute are left for Excel and reported, never cached as 0
 - **Multiple save formats** — xlsx, template (.xltx), encrypted (password-protected), parallel compression
 - **Open encrypted** — password-protected workbook support
 - **Named ranges** — full CRUD with workbook and sheet-level scoping
@@ -131,6 +133,16 @@ request resolves in later requests — including `2026-07-28` requests, which ca
 - **In-memory workbook store** — 10-workbook capacity with 30-minute TTL eviction
 - **Confined file access** — root directories, symlink-safe paths, size limits, overwrite protection
 - **Current MCP** — tool annotations, structured results with an output schema, `isError` failures, and workbooks/sheets as resources
+
+### Not supported
+
+| Feature | What happens |
+|---|---|
+| Slicers (`add_slicer`), timelines (`add_timeline`) | Refused with `engine_unsupported`: the server cannot write the parts that make Excel show them. |
+| Threaded comments (`add_threaded_comment`) | Refused with `engine_unsupported`; use `manage_comments` to add a note. |
+| Encrypted save, opening encrypted files | `save_workbook_advanced` with `encrypted` and `open_workbook_encrypted` on an encrypted file return errors. |
+| Dynamic arrays | `write_formula` with `formula_type: "dynamic"` writes a single-cell array formula; it does not spill in Excel. |
+| Map geography | Map charts carry no geography cache; Excel needs its online map service to draw them. |
 
 ## Tools Reference (93 tools)
 
@@ -170,7 +182,7 @@ request resolves in later requests — including `2026-07-28` requests, which ca
 | `search_cells` | Search by value or pattern across sheets |
 | `sheet_to_csv` | Export as CSV string |
 
-### Writing (5)
+### Writing (6)
 
 | Tool | Description |
 |---|---|
@@ -179,12 +191,15 @@ request resolves in later requests — including `2026-07-28` requests, which ca
 | `write_column` | Write values downward from a cell |
 | `write_rich_text` | Write mixed bold/italic/color text runs |
 | `write_json_rows` | Write JSON objects as rows with auto headers and type detection |
+| `write_grid` | Write a 2D block of values from a start cell; `=` makes a formula |
 
-### Formulas (1)
+### Formulas (3)
 
 | Tool | Description |
 |---|---|
-| `write_formula` | Regular, array (CSE), or dynamic (Excel 365 spill) formulas |
+| `write_formula` | Regular or array (CSE) formulas; `dynamic` writes a single-cell array formula that does not spill |
+| `write_row_range` | Write a formula at a start cell and fill it rightward, adjusting relative column references |
+| `clone_column_formulas` | Copy a column's formulas to other columns over a row range, adjusting references |
 
 ### Cell Operations (1)
 
@@ -192,7 +207,7 @@ request resolves in later requests — including `2026-07-28` requests, which ca
 |---|---|
 | `manage_cell` | Write formatted blank or clear content/formatting |
 
-### Formatting (4)
+### Formatting (11)
 
 | Tool | Description |
 |---|---|
@@ -200,6 +215,13 @@ request resolves in later requests — including `2026-07-28` requests, which ca
 | `merge_cells` | Merge a range into one cell |
 | `set_row_column_format` | Format an entire row or column |
 | `set_dimensions` | Column width, row height, column range width, default row height |
+| `batch_format` | Several formatting operations in one call; failures per operation are reported |
+| `apply_style` | Named preset: header, title, currency, percentage, date, number, text, accounting, total |
+| `apply_theme` | Sheet theme: financial_professional, corporate or minimal, with header and total rows |
+| `copy_format` | Copy formatting from a source range (or cell) to target ranges, tiling it |
+| `format_as_table_header` | Style a header row, freeze below it and add an autofilter |
+| `format_as_table_range` | Table-like look (header, banded rows, borders) without an Excel Table |
+| `describe_formatting` | Formatting of a range, grouped by identical formats |
 
 ### Layout (5)
 
@@ -220,17 +242,17 @@ request resolves in later requests — including `2026-07-28` requests, which ca
 | `add_funnel_chart` | Funnel (ChartEx) |
 | `add_treemap_chart` | Treemap (ChartEx) with per-point colors |
 | `add_sunburst_chart` | Sunburst (ChartEx) for hierarchical data |
-| `add_histogram_chart` | Histogram with bin control and Pareto overlay |
+| `add_histogram_chart` | Histogram with bin count or bin width and Pareto overlay |
 | `add_box_whisker_chart` | Box & whisker with outliers, mean markers, inner points |
-| `add_map_chart` | Geographic map with country/region levels |
+| `add_map_chart` | Filled map from location names, `map_level` `country` or `region`; Excel draws the regions from its online map service |
 
 ### Interactive Controls (3)
 
 | Tool | Description |
 |---|---|
-| `add_slicer` | Interactive pivot table filter |
-| `add_timeline` | Date-based pivot table filter |
-| `add_form_control` | Button, checkbox, dropdown, or spinner |
+| `add_slicer` | **Not supported**: returns `engine_unsupported` |
+| `add_timeline` | **Not supported**: returns `engine_unsupported` |
+| `add_form_control` | Legacy button, checkbox, spinner, dropdown, radio, scroll_bar, group_box or label |
 
 ### Tables & Data Features (4)
 
@@ -265,7 +287,7 @@ request resolves in later requests — including `2026-07-28` requests, which ca
 | Tool | Description |
 |---|---|
 | `manage_comments` | Add or read legacy comments/notes |
-| `add_threaded_comment` | Modern threaded comments with replies and timestamps |
+| `add_threaded_comment` | **Not supported**: returns `engine_unsupported`; use `manage_comments` |
 | `add_link` | External URLs or internal sheet references |
 
 ### Named Ranges (2)
@@ -273,7 +295,7 @@ request resolves in later requests — including `2026-07-28` requests, which ca
 | Tool | Description |
 |---|---|
 | `manage_defined_names` | Add or list defined names |
-| `manage_named_ranges` | Full CRUD: add, add_scoped, update, remove, list with scope |
+| `manage_named_ranges` | Full CRUD: add, add_scoped, update, remove, list with scope. A leading `=` on the formula is accepted and not stored; names Excel would reject (spaces, cell-like names such as `A1`, duplicates) are refused |
 
 ### Row/Column Manipulation (2)
 
@@ -281,6 +303,20 @@ request resolves in later requests — including `2026-07-28` requests, which ca
 |---|---|
 | `modify_rows` | Insert or delete rows |
 | `modify_columns` | Insert or delete columns |
+
+### Data Operations (9)
+
+| Tool | Description |
+|---|---|
+| `sort_range` | Sort by one or more columns, ascending or descending |
+| `find_replace` | Find and replace text in displayed values |
+| `fill_series` | Continue a linear, date or copy series from seed cells |
+| `delete_rows_where` | Delete rows matching a condition |
+| `remove_duplicates` | Remove duplicate rows, keeping the first |
+| `split_column` | Split a column by a delimiter into the columns to its right |
+| `transpose_range` | Swap rows and columns of a range |
+| `copy_range` | Copy values, formulas and formats, also across sheets |
+| `copy_sheet` | Copy a sheet with values, formulas and formats |
 
 ### Protection (3)
 
@@ -295,7 +331,7 @@ request resolves in later requests — including `2026-07-28` requests, which ca
 | Tool | Description |
 |---|---|
 | `manage_autofilter` | Set autofilter with optional column filtering |
-| `ignore_error` | Suppress green triangle error indicators |
+| `ignore_error` | Suppress green-triangle indicators of one kind on a range: `number_stored_as_text`, `formula`, `formula_range`, `unlocked_formula`, `empty_cell_reference`, `list_data_validation`, `calculated_column`, `eval_error`, `two_digit_text_year` |
 
 ### Document Properties (2)
 
@@ -393,7 +429,7 @@ src/
 - **Thread-safe**: `Arc<RwLock<WorkbookStore>>`
 - Every `create_workbook` or `open_workbook` returns a `workbook_id` handle
 - All operations reference this handle
-- `save_workbook` recalculates all formulas before writing
+- `save_workbook` recalculates all formulas before writing and reports the ones it could not compute
 
 ### Response Format
 
@@ -413,6 +449,33 @@ Error — the result also sets `isError: true`, so the model sees the failure an
 
 Error categories: `not_found`, `invalid_input`, `permission_denied`, `io_error`,
 `parse_error`, `engine_unsupported`, `capacity_exceeded`, `evicted`.
+
+| Field | Content |
+|---|---|
+| `status` | `"error"` |
+| `message` | The same text as `data.description` |
+| `data.category` | One of the categories above; stable, for programs to branch on |
+| `data.description` | What failed, naming the path, sheet, cell or value |
+| `data.suggestion` | What to do next, e.g. the arguments to change or, for `permission_denied`, the roots and how to widen them (`--root DIR` or `EXCEL_MCP_ROOTS`) |
+
+A host embedding several office servers can rely on `isError` and on these five fields for
+this server; the other servers' shapes are documented in their own READMEs.
+
+### Formula results
+
+`save_workbook` (and `save_workbook_advanced`) recalculate every formula of the sheets created
+or edited in this session, and `read_cell`, `read_sheet`, `sheet_to_csv` and
+`describe_workbook` compute formulas written since the last save before reading them.
+
+| Case | What is written and reported |
+|---|---|
+| Supported functions, cross-sheet references, defined names | The result is cached in the file with its type (number, text, boolean or error) |
+| Unsupported function (e.g. `SUMPRODUCT`, `TODAY`, `INDIRECT`), unknown sheet or name, structured reference, array formula | No cached value is written; the save response lists the cell under `data.formulas.not_computed` with the reason |
+| A formula depending on one of those, or on a circular reference | No cached value; listed with the cell it depends on; circular references are listed under `data.formulas.circular_references` |
+| Reading a formula with no value | `{"formula": "...", "cached": null, "computed": false}`, and `read_cell`'s message gives the reason; `sheet_to_csv` leaves the field empty and lists the cell under `data.not_computed` |
+
+Every saved workbook asks Excel for a full calculation on load (`fullCalcOnLoad`), so Excel
+shows correct results for all formulas.
 
 ### Tool Annotations
 

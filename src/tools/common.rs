@@ -27,6 +27,69 @@ pub fn error_from(err: &ExcelMcpError, suggestion: &str) -> String {
     error(category, &err.to_string(), suggestion)
 }
 
+/// A cell format as JSON fields, listing only what differs from the default.
+pub fn format_to_json(fmt: &zavora_xlsx::Format) -> serde_json::Value {
+    let hex = |rgb: [u8; 3]| format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+    let mut out = serde_json::Map::new();
+    if fmt.is_bold() {
+        out.insert("bold".into(), true.into());
+    }
+    if fmt.is_italic() {
+        out.insert("italic".into(), true.into());
+    }
+    if fmt.get_underline() != zavora_xlsx::Underline::None {
+        out.insert("underline".into(), true.into());
+    }
+    let size = fmt.get_font_size();
+    // 11 pt is the workbook default, so it is not a format of the cell.
+    if size != 0.0 && size != 11.0 {
+        out.insert("font_size".into(), size.into());
+    }
+    if let Some(c) = fmt.get_font_color() {
+        out.insert("font_color".into(), hex(c).into());
+    }
+    if let Some(c) = fmt.get_bg_color() {
+        out.insert("background_color".into(), hex(c).into());
+    }
+    if !fmt.get_num_format().is_empty() {
+        out.insert("number_format".into(), fmt.get_num_format().into());
+    }
+    let h = match fmt.get_h_align() {
+        1 => Some("left"),
+        2 => Some("center"),
+        3 => Some("right"),
+        4 => Some("fill"),
+        5 => Some("justify"),
+        _ => None,
+    };
+    if let Some(h) = h {
+        out.insert("horizontal_alignment".into(), h.into());
+    }
+    let v = match fmt.get_v_align() {
+        1 => Some("center"),
+        2 => Some("bottom"),
+        _ => None,
+    };
+    if let Some(v) = v {
+        out.insert("vertical_alignment".into(), v.into());
+    }
+    let borders = [
+        ("top", fmt.get_border_top()),
+        ("bottom", fmt.get_border_bottom()),
+        ("left", fmt.get_border_left()),
+        ("right", fmt.get_border_right()),
+    ];
+    for (side, style) in borders {
+        if style != zavora_xlsx::BorderStyle::None {
+            out.insert(
+                format!("border_{side}"),
+                format!("{style:?}").to_lowercase().into(),
+            );
+        }
+    }
+    serde_json::Value::Object(out)
+}
+
 /// Build a not-found error response that includes the list of open workbook IDs.
 pub fn workbook_not_found(store: &WorkbookStore, id: &str) -> String {
     let open = store.open_ids();
